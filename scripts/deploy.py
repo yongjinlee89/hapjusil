@@ -11,7 +11,7 @@ def git(*a, cwd=ROOT):
     return subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf8").stdout.strip()
 
 
-need = ["models/demucs6.onnx", "models/beat.onnx", "models/pitch.onnx", "vendor/ort/ort.webgpu.min.mjs"]
+need = ["models/demucs6.onnx", "models/beat.onnx", "models/pitch.onnx", "models/roformer.onnx.0", "vendor/ort/ort.webgpu.min.mjs"]
 miss = [n for n in need if not (ROOT / "web" / n).exists()]
 if miss:
     raise SystemExit(f"없는 파일: {miss} (gh-pages 브랜치에서 가져오거나 scripts/export_*.py로 만드세요)")

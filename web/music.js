@@ -149,7 +149,7 @@ function poly({ N, O, F }, lo, hi, limit, onTh, frTh) {
 // ---------- 드럼 ----------
 export function drumHits(x) {                   // x: 44100Hz 모노
   const hop = 256, fps = SR / hop, n = 1 + Math.floor(x.length / hop), bank = melBank(SR, 2048, 128, 0, SR / 2, true), M = new Float32Array(n * 128);
-  const E = Array.from({ length: 4 }, () => new Float32Array(n)), R = [[35, 110], [110, 350], [1500, 6000], [7500, 16000]].map((r) => r.map((f) => Math.ceil(f * 2048 / SR)));
+  const E = Array.from({ length: 5 }, () => new Float32Array(n)), R = [[35, 110], [110, 350], [1500, 6000], [7500, 16000], [600, 6000]].map((r) => r.map((f) => Math.ceil(f * 2048 / SR)));
   let top = -Infinity;
   frames(x, 2048, hop, false, (t, p) => {
     R.forEach(([a, b], c) => { let s = 0; for (let k = a; k < b; k++) s += p[k]; E[c][t] = 10 * Math.log10(s + 1e-6); });
@@ -172,12 +172,20 @@ export function drumHits(x) {                   // x: 44100Hz 모노
   const mm = (e, a, b, f) => { let r = e[Math.max(0, a)]; for (let k = Math.max(0, a); k < Math.min(n, b); k++) r = f(r, e[k]); return r; };
   const ev = on.map((i) => { const lv = E.map((e) => mm(e, i, i + 8, Math.max)); return [i, lv, lv.map((v, c) => v - mm(E[c], i - 6, Math.max(1, i - 2), Math.min))]; });
   if (!ev.length) return [];
-  const T = [0, 1, 2, 3].map((c) => pct(ev.map((e) => e[1][c]), 95)), out = [];
-  for (const [i, [k, t, s, h], [uk, ut, us, uh]] of ev) {
-    const hit = [], low = k - t;
+  // 스틱 카운트·림·메트로놈처럼 짧게 '딱' 하는 소리: 몸통 울림이 없고 중고음이 금세 사라진다
+  const click = (i, [k, t, s, h, c], uc) => {
+    if (uc < 14 || c < T[4] - 30 || c - t < 6 || c - h < -3) return false;
+    if (c - h < 3) return c - t > 12 && c - E[4][Math.min(n - 1, i + 8)] > 18;          // 하이햇과 함께 친 림
+    let q = Infinity; for (let z = i + 8; z <= Math.min(n - 1, i + 14); z++) q = Math.min(q, E[4][z]);
+    return c - q > Math.min(24, 0.8 * uc);
+  };
+  const T = [0, 1, 2, 3, 4].map((c) => pct(ev.map((e) => e[1][c]), 95)), out = [];
+  for (const [i, lv, [uk, ut, us, uh, uc]] of ev) {
+    const [k, t, s, h, c0] = lv, hit = [], low = k - t, ck = click(i, lv, uc);
     if (uk > 10 && k > T[0] - 14 && low > 0) { hit.push(36); if (low < 5 && s > T[2] - 3 && us > 10) hit.push(38); }
+    else if (ck) hit.push(37);
     else if (ut > 5 && t > T[1] - 14) hit.push(s - t > -16 && us > 6 && s > T[2] - 12 ? 38 : 45);
-    if (uh > 8 && h > T[3] - 14) {
+    if (uh > 8 && h > T[3] - 14 && !(ck && c0 - h > 14)) {
       const j = Math.min(i + Math.floor(0.35 * fps), n - 1); let q = 0, c = 0; for (let z = Math.max(i + 8, j - 6); z <= j; z++) { q += H[z]; c++; }
       if (h > T[3] - 1 && c && h - q / c < 9 && !hit.includes(38)) hit.push(49); else if (!hit.includes(38) || h - s > -9) hit.push(42);
     }

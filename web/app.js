@@ -426,9 +426,11 @@ function studio(s, saved) {
     if (f && !(e.target.type === 'range' && e.key.startsWith('Arrow'))) { e.preventDefault(); if (e.target.tagName === 'BUTTON') e.target.blur(); f(); }
   });
   let rz; listen(window, 'resize', () => { clearTimeout(rz); rz = setTimeout(() => redraw.forEach((f) => f()), 150); });
-  const drawHq = (x) => { hq.className = 'small ' + (x.upgrade_error ? 'err' : 'dim'); hq.textContent = x.upgrade_error || (x.upgrading ? `${x.stage || '고음질 분리 대기 중'} ${Math.round((x.progress || 0) * 100)}%. 지금도 연주할 수 있습니다.` : s.rev === 'hq' ? '고음질 분리' : '빠른 분리'); };
+  const drawHq = (x) => { hq.className = 'small ' + (x.upgrade_error ? 'err' : 'dim'); hq.textContent = x.upgrade_error || (x.upgrading ? `${x.stage || '고음질 분리 대기 중'} ${Math.round((x.progress || 0) * 100)}%. 지금도 연주할 수 있습니다.` : s.rev === 'hq' ? '고음질 분리' : '빠른 분리'); hqB.hidden = !able || !!x.upgrading || s.rev === 'hq'; };
+  let able = false; const hqB = h('button', { class: 'small', hidden: true, title: '더 정확한 모델로 다시 나눕니다. 끝나면 소리와 악보가 바뀝니다.', onclick: () => ask('고음질로 다시 분리할까요?', `처음 한 번은 모델 352MB를 받습니다. 그 뒤 분리에는 그래픽 성능에 따라 곡 길이의 절반에서 몇 배가 걸립니다. 하는 동안에도 연주할 수 있지만 이 탭은 열어 두세요.`, '시작', tryDo(async () => { const x = await api(`/songs/${s.id}/upgrade`, { method: 'POST' }); s.upgrading = true; drawHq(x); watchHq(); })) }, '고음질로 다시 분리');
+  hq.after(hqB); local?.canHq().then((v) => { able = v; drawHq(s); });
   drawHq(s);
-  if (s.upgrading) every(1500, async () => {
+  const watchHq = () => every(1500, async () => {
     if (!s.upgrading) return;
     try {
       const x = await api(`/songs/${s.id}/state`); drawHq(x); if (x.upgrading) return;
@@ -437,6 +439,7 @@ function studio(s, saved) {
       drawHq(s);
     } catch { /* 다음 주기에 재시도 */ }
   });
+  if (s.upgrading) watchHq();
   if (navigator.mediaSession) { navigator.mediaSession.metadata = new MediaMetadata({ title: s.title, artist: s.artist || '' }); navigator.mediaSession.setActionHandler('play', toggle); navigator.mediaSession.setActionHandler('pause', toggle); }
   player.setRate(P.speed, P.semi); showRate(); applyMix(); drawLoops(); scoreOpts(); drawChords(); side('score'); showTab('mix');
   frames(() => {

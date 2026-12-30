@@ -1,14 +1,21 @@
 // 분리·분석을 화면과 다른 스레드에서 처리한다.
 import * as ort from './vendor/ort/ort.webgpu.min.mjs';
 import * as D from './demucs.js';
+import * as R6 from './roformer.js';
 import { resample } from './dsp.js';
 import { findBeats, harmony, transcribe } from './music.js';
 import { makeGrid, tempo } from './rhythm.js';
-import { put, get } from './db.js';
+import { put, get, wipe } from './db.js';
 const SR = 44100, SEG = SR * 6, STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'], CACHE = 'models-1';
 ort.env.wasm.numThreads = 1; ort.env.logLevel = 'error';
 let gpu; const hasGpu = () => (gpu ??= (async () => { try { return !!(await navigator.gpu?.requestAdapter()); } catch { return false; } })());
 
+// 고음질 모델은 커서 여러 조각으로 나눠 두었다. 받다가 끊겨도 받은 조각부터 이어진다.
+async function parts(name, count, prog) {
+  const all = []; for (let i = 0; i < count; i++) all.push(await file(`${name}.${i}`, (p) => prog((i + p) / count)));
+  const b = new Uint8Array(all.reduce((a, p) => a + p.length, 0)); let o = 0; while (all.length) { const p = all.shift(); b.set(p, o); o += p.length; }
+  return b;
+}
 async function file(name, prog) {              // 모델은 처음 한 번만 받고 기기에 남긴다
   const url = new URL('models/' + name, import.meta.url).href, c = await caches.open(CACHE).catch(() => null);
   const hit = await c?.match(url); if (hit) return new Uint8Array(await hit.arrayBuffer());
@@ -31,6 +38,7 @@ let iw; const inverse = (r) => new Promise((ok, no) => {
   iw ??= new Worker(new URL('istft.js', import.meta.url), { type: 'module' });
   iw.onmessage = (e) => ok(e.data); iw.onerror = () => { iw = null; no(new Error('istft')); };
   if (r.drums) return iw.postMessage(r);
+  if (r.mask) return iw.postMessage(r, [r.mask.buffer]);
   const spec = r.spec.data, wave = r.wave.data; iw.postMessage({ spec, wave }, [...new Set([spec.buffer, wave.buffer])]);
 });
 const T = (d, s) => new ort.Tensor('float32', d, s);
@@ -48,21 +56,7 @@ async function separate(s, src, prog, mono) {
   const { L, R } = src, cap = L.length, step = Math.floor(D.LEN * 0.75), pad = D.LEN - step, net = await model('demucs6.onnx');
   const count = () => (src.done ? Math.max(1, Math.ceil((src.have + 2 * pad - D.LEN) / step) + 1) : Infinity);
   const win = Float32Array.from({ length: D.LEN }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 1) / (D.LEN + 1)));
-  const acc = new Float32Array(12 * D.LEN), wsum = new Float32Array(D.LEN), seg = STEMS.map(() => [new Float32Array(SEG), new Float32Array(SEG)]);
-  s.present = Object.fromEntries(STEMS.map((k) => [k, []])); const pk = STEMS.map(() => new Uint8Array(Math.ceil(cap / 2205))); let at = 0;
-  const flush = async () => {                    // 6초가 찰 때마다 저장
-    const i = Math.floor((at - 1) / SEG), a = i * SEG, len = at - a, oth = seg[5];
-    for (let c = 0; c < 2; c++) { const x = c ? R : L; for (let k = 0; k < len; k++) oth[c][k] = x[a + k] - seg[0][c][k] - seg[1][c][k] - seg[2][c][k] - seg[3][c][k] - seg[4][c][k]; }
-    for (let j = 0; j < 6; j++) {
-      const [l, r] = seg[j]; let mx = 0;
-      for (let k = 0; k < len; k++) { const v = Math.max(Math.abs(l[k]), Math.abs(r[k])); if (v > mx) mx = v; const p = Math.floor((a + k) / 2205), q = Math.min(255, v * 255); if (q > pk[j][p]) pk[j][p] = q; }
-      if (mx < 0.001) continue;
-      const b = new Int16Array(2 * len), cv = (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
-      for (let k = 0; k < len; k++) { b[k] = cv(l[k]); b[len + k] = cv(r[k]); }
-      await put('seg', `${s.id}/${s.rev}/${STEMS[j]}_${i}`, b.buffer); s.present[STEMS[j]].push(i);
-      const m = j === 1 ? mono.drums : j === 2 ? mono.bass : j > 2 ? mono.harm : null; if (m) for (let k = 0; k < len; k++) m[a + k] += (l[k] + r[k]) / 2;
-    }
-  };
+  const acc = new Float32Array(12 * D.LEN), wsum = new Float32Array(D.LEN), { seg, pk, save } = writer(s, L, R, cap, mono); let at = 0;
   const prep = async (i) => {
     const a = i * step - pad; await src.wait(a + D.LEN); if (i >= count()) return null;
     const n = src.done ? src.have : Infinity, x = new Float32Array(2 * D.LEN); let mx = 0;
@@ -85,7 +79,7 @@ async function separate(s, src, prog, mono) {
     for (let k = Math.max(0, -a); k < end && a + k < n;) {
       const m = Math.min(end - k, n - a - k, SEG - at % SEG), o = at % SEG;
       for (let j = 0; j < 6; j++) { const t = STEMS.indexOf(D.ORDER[j]); if (t === 5) continue; for (let c = 0; c < 2; c++) { const b = (j * 2 + c) * D.LEN + k, q = seg[t][c]; for (let z = 0; z < m; z++) q[o + z] = acc[b + z] / Math.max(1e-6, wsum[k + z]); } }
-      at += m; k += m; if (at % SEG === 0 || at === n) await flush();
+      at += m; k += m; if (at % SEG === 0 || at === n) await save(at);
     }
     for (let j = 0; j < 12; j++) { const b = j * D.LEN; acc.copyWithin(b, b + step, b + D.LEN); acc.fill(0, b + D.LEN - step, b + D.LEN); }
     wsum.copyWithin(0, step); wsum.fill(0, D.LEN - step);
@@ -93,7 +87,67 @@ async function separate(s, src, prog, mono) {
     cur = await after;
   }
   const n = src.have; if (at % SEG && at < n) throw new Error('separate');
-    s.peaks = Object.fromEntries(STEMS.map((k, j) => { let b = ''; for (const v of pk[j].subarray(0, Math.ceil(n / 2205))) b += String.fromCharCode(v); return [k, btoa(b)]; }));
+  s.peaks = peaks(pk, n);
+}
+const peaks = (pk, n) => Object.fromEntries(STEMS.map((k, j) => { let b = ''; for (const v of pk[j].subarray(0, Math.ceil(n / 2205))) b += String.fromCharCode(v); return [k, btoa(b)]; }));
+
+// 고음질 분리. 이미 분리해 둔 소리를 합쳐 원곡을 되살린 뒤 BS-RoFormer로 다시 나눈다. local.js가 따로 띄운 워커에서 돈다.
+const canHq = async () => { try { return !phone && !!(await navigator.gpu?.requestAdapter())?.features.has('shader-f16'); } catch { return false; } };
+async function hq({ song: s }) {
+  const say = (stage, progress) => postMessage({ t: 'prog', id: s.id, stage, progress }), t0 = performance.now(), { LEN, FR, W } = R6;
+  if (!(await canHq())) throw new Error('이 기기의 그래픽 장치로는 고음질 분리를 할 수 없습니다.');
+  const buf = await parts('roformer.onnx', HQ_PARTS, (p) => say('고음질 모델 받는 중 (처음 한 번만)', p * 0.2));
+  say('고음질 모델 준비 중', 0.2);
+  const net = await ort.InferenceSession.create(buf, { executionProviders: [{ name: 'webgpu', storageBufferCacheMode: 'simple' }] });   // 기본 방식은 그래픽 메모리를 몇 배로 쓴다
+  const n = s.n, L = new Float32Array(n), R = new Float32Array(n), old = `${s.id}/${s.rev}`;
+  for (const k of STEMS) for (const i of s.present[k]) { const b = new Int16Array(await get('seg', `${old}/${k}_${i}`)), h = b.length / 2, a = i * SEG; for (let q = 0; q < h; q++) { L[a + q] += b[q] / 32767; R[a + q] += b[h + q] / 32767; } }
+  const t = { ...s, rev: 'hq' }; await wipe('seg', `${s.id}/hq`); await wipe('score', `${s.id}/hq`);
+  const step = LEN / 2, count = Math.max(1, Math.ceil(n / step) + 1), win = Float32Array.from({ length: LEN }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / LEN));
+  const { seg, pk, save } = writer(t, L, R, n, null), half = new Float32Array(12 * step); let at = 0;    // 반씩 겹친 창은 더하면 1이 된다
+  const prep = (i) => {
+    if (i >= count) return null; const a = (i - 1) * step, x = new Float32Array(2 * LEN); let mx = 0;
+    for (let k = 0; k < LEN; k++) { let p = a + k; if (p < 0) p = -p; else if (p >= n) p = 2 * n - 2 - p; if (p < 0 || p >= n) continue; x[k] = L[p]; x[LEN + k] = R[p]; mx = Math.max(mx, Math.abs(L[p]), Math.abs(R[p])); }
+    return mx > 1e-4 ? { spec: R6.forward(x) } : { quiet: true };
+  };
+  const exec = (c) => (!c || c.quiet ? null : net.run({ spec: T(c.spec, [FR, W]) }));
+  let cur = prep(0), run = Promise.resolve(exec(cur)), nx = Promise.resolve(prep(1));
+  for (let i = 0; cur; i++) {
+    while (pause) await new Promise((f) => setTimeout(f, 300));
+    const r = await run, inv = r && inverse({ mask: r.mask.data, spec: cur.spec }), after = nx; inv?.catch(() => {});
+    run = after.then(exec); run.catch(() => {});
+    nx = after.then(async (c) => { if (!c) return null; await new Promise((f) => setTimeout(f, 5)); return prep(i + 2); });
+    const w = r && await inv, a = (i - 1) * step;
+    for (let k = i ? 0 : step; k < step && a + k < n;) {
+      const o = at % SEG, m = Math.min(step - k, n - a - k, SEG - o);
+      for (let j = 0; j < 6; j++) { const d = STEMS.indexOf(R6.ORDER[j]); if (d === 5) continue; for (let c = 0; c < 2; c++) { const q = seg[d][c], b = (j * 2 + c) * step + k, z = (j * 2 + c) * LEN + k; for (let e = 0; e < m; e++) q[o + e] = half[b + e] + (w ? w[z + e] * win[k + e] : 0); } }
+      at += m; k += m; if (at % SEG === 0 || at === n) await save(at);
+    }
+    for (let j = 0; j < 12; j++) for (let k = 0; k < step; k++) half[j * step + k] = w ? w[j * LEN + step + k] * win[step + k] : 0;
+    say(pause ? '새 곡을 먼저 분리하는 중' : '고음질로 다시 분리 중', 0.2 + 0.8 * (i + 1) / count);
+    cur = await after;
+  }
+  if (at !== n) throw new Error('separate');
+  t.peaks = peaks(pk, n); t.hqTime = performance.now() - t0; await put('songs', s.id, t); return t;
+}
+const HQ_PARTS = 8; let pause = false;
+// 6초가 찰 때마다 악기별로 저장한다. '그 외'는 원곡에서 나머지를 뺀 것이라 모두 합치면 원곡이 된다.
+function writer(s, L, R, cap, mono) {
+  const seg = STEMS.map(() => [new Float32Array(SEG), new Float32Array(SEG)]), pk = STEMS.map(() => new Uint8Array(Math.ceil(cap / 2205)));
+  s.present = Object.fromEntries(STEMS.map((k) => [k, []]));
+  const save = async (at) => {
+    const i = Math.floor((at - 1) / SEG), a = i * SEG, len = at - a, oth = seg[5];
+    for (let c = 0; c < 2; c++) { const x = c ? R : L; for (let k = 0; k < len; k++) oth[c][k] = x[a + k] - seg[0][c][k] - seg[1][c][k] - seg[2][c][k] - seg[3][c][k] - seg[4][c][k]; }
+    for (let j = 0; j < 6; j++) {
+      const [l, r] = seg[j]; let mx = 0;
+      for (let k = 0; k < len; k++) { const v = Math.max(Math.abs(l[k]), Math.abs(r[k])); if (v > mx) mx = v; const p = Math.floor((a + k) / 2205), q = Math.min(255, v * 255); if (q > pk[j][p]) pk[j][p] = q; }
+      if (mx < 0.001) continue;
+      const b = new Int16Array(2 * len), cv = (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+      for (let k = 0; k < len; k++) { b[k] = cv(l[k]); b[len + k] = cv(r[k]); }
+      await put('seg', `${s.id}/${s.rev}/${STEMS[j]}_${i}`, b.buffer); s.present[STEMS[j]].push(i);
+      const m = !mono ? null : j === 1 ? mono.drums : j === 2 ? mono.bass : j > 2 ? mono.harm : null; if (m) for (let k = 0; k < len; k++) m[a + k] += (l[k] + r[k]) / 2;
+    }
+  };
+  return { seg, pk, save };
 }
 const phone = /Android|iPhone|iPad/.test(navigator.userAgent), idle = (n) => (phone ? drop(n) : null);   // PC는 다음 곡을 위해 모델을 남겨 둔다
 // 모델을 미리 올리고 한 번 돌려 셰이더 준비까지 끝낸다.
@@ -124,15 +178,16 @@ async function process({ song: s, L, R }) {
   await put('songs', s.id, s); return s;
 }
 async function score({ song: s, stem }) {
-  const key = `${s.id}/${s.rev}/${stem}/2`, old = await get('score', key); if (old) return old;
+  const key = `${s.id}/${s.rev}/${stem}/3`, old = await get('score', key); if (old) return old;
   const x = new Float32Array(s.n);
   for (const i of s.present[stem]) { const b = new Int16Array(await get('seg', `${s.id}/${s.rev}/${stem}_${i}`)), h = b.length / 2; for (let k = 0; k < h; k++) x[i * s.seg + k] = (b[k] + b[h + k]) / 65534; }
   const notes = await transcribe(stem, x, s.beats, stem === 'drums' ? null : await pitch());
   await put('score', key, notes); return notes;
 }
-const stop = new Set(), lives = new Map(), JOB = { process, score, warm }; let chain = Promise.resolve();
+const stop = new Set(), lives = new Map(), JOB = { process, score, warm, hq, canHq }; let chain = Promise.resolve();
 onmessage = ({ data: m }) => {
   const src = lives.get(m.id);
+  if (m.t === 'pause') { pause = m.on; return; }
   if (m.t === 'stop') { stop.add(m.id); if (src) { src.dead = true; src.poke(); } return; }
   if (m.t === 'pcm') return src?.push(m.L, m.R);
   if (m.t === 'end') return src?.close();

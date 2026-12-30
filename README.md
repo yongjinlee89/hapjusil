@@ -10,9 +10,10 @@
 
 - 음악 파일: 10분까지 6개 악기로 분리합니다. 처음 한 번 모델과 실행 파일 약 100MB를 받습니다.
 - 유튜브 링크: 공식 플레이어로 구간 반복과 속도 조절을 합니다. PC의 크롬·엣지에서는 탭 소리를 공유하면 영상을 재생하는 동안 함께 분리합니다.
+- 고음질: 곡 화면의 '고음질로 다시 분리'가 BS-RoFormer SW로 다시 나눕니다. 처음 한 번 352MB를 받고, GTX 1660 SUPER에서 3분 29초 곡에 약 3분 걸립니다. WebGPU와 shader-f16을 지원하는 PC에서만 버튼이 보입니다.
 - WebGPU가 되는 브라우저에서 빠릅니다. 안 되면 CPU로 돌며 곡 길이의 몇 배가 걸립니다.
 
-배포는 `python scripts/deploy.py`가 `web/`을 `gh-pages` 브랜치로 올립니다. 브라우저용 모델은 `scripts/export_demucs.py`, `scripts/export_beat.py`로 만듭니다.
+배포는 `python scripts/deploy.py`가 `web/`을 `gh-pages` 브랜치로 올립니다. 브라우저용 모델은 `scripts/export_demucs.py`, `scripts/export_beat.py`, `scripts/export_roformer.py`로 만듭니다.
 
 ## PC 버전 설치
 
@@ -56,6 +57,6 @@ Windows PC에 [Python 3.11](https://www.python.org/downloads/)과 [Node.js 22 �
 ## 알아둘 점
 
 - 저작권이 있는 곡은 개인 연습용으로만 쓰세요. 유튜브 약관은 영상 내려받기를 제한합니다.
-- BS-RoFormer SW 모델은 라이선스 표기가 분명하지 않습니다. 서비스로 공개하려면 확인이 필요합니다.
+- BS-RoFormer SW 모델은 라이선스 표기가 분명하지 않습니다. 웹 버전은 이 모델을 변환해 함께 배포하므로, 권리자가 요청하면 `web/models/roformer.onnx.*`를 빼면 됩니다. 나머지 기능은 그대로 돌아갑니다.
 - 악보 표시에는 [alphaTab](https://github.com/CoderLine/alphaTab)(MPL-2.0)과 Bravura 글꼴(OFL)을 씁니다.
 - 채보는 자동 추정이라 틀린 음이 있을 수 있습니다.

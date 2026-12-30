@@ -2,7 +2,7 @@
 import { get, all, put, wipe, removeSong } from './db.js';
 import { midiFile } from './music.js';
 const SR = 44100, SEG = SR * 6, MAX = 600, STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'];
-const live = new Map(), wait = new Map(); let w, no = 0, lock;
+const live = new Map(), wait = new Map(), up = new Map(); let w, no = 0, lock, hw;
 const nope = () => { throw new Error('곡을 찾을 수 없습니다.'); };
 const find = async (id) => live.get(id) || await get('songs', id) || nope();
 function worker() {
@@ -17,7 +17,7 @@ function worker() {
 }
 const job = (m, tr = []) => new Promise((ok, bad) => { const j = ++no; wait.set(j, [ok, bad]); worker().postMessage({ ...m, job: j }, tr); });
 const busy = () => [...live.values()].some((s) => s.status === 'working');
-addEventListener('beforeunload', (e) => { if (busy()) e.preventDefault(); });
+addEventListener('beforeunload', (e) => { if (busy() || hw) e.preventDefault(); });
 
 export async function addSound(blob, title, artist = '') {
   if (blob.size > 400 << 20) throw new Error('400MB가 넘는 파일은 열 수 없습니다.');
@@ -30,10 +30,10 @@ export async function addSound(blob, title, artist = '') {
 function begin(info, msg, tr) {
   const id = 'web-' + crypto.randomUUID().slice(0, 13);
   const s = { id, artist: '', status: 'working', stage: busy() ? '앞 곡이 끝나기를 기다리는 중' : '준비 중', progress: 0, created: Date.now() / 1000, rev: 'web', upgrading: false, seg: SEG, sr: SR, ...info };
-  live.set(id, s); navigator.storage?.persist?.();
+  live.set(id, s); hw?.postMessage({ t: 'pause', on: true }); navigator.storage?.persist?.();
   navigator.wakeLock?.request('screen').then((l) => { lock?.release(); lock = l; }, () => {});
   job({ t: 'process', song: { ...s }, ...msg }, tr).then((r) => live.has(id) && Object.assign(s, r), async (e) => { if (live.has(id)) Object.assign(s, { status: 'error', error: e.message, progress: 0 }); await wipe('seg', id).catch(() => {}); })
-    .finally(() => { if (!busy()) { lock?.release(); lock = null; } });
+    .finally(() => { if (!busy()) { lock?.release(); lock = null; hw?.postMessage({ t: 'pause', on: false }); } });
   return s;
 }
 // 녹음하면서 바로 분리한다. 소리를 push로 넣고 end로 끝낸다.
@@ -42,7 +42,33 @@ export function liveSound(title, seconds) {
   return { song: s, seconds: () => got / SR, push(L, R) { got += L.length; worker().postMessage({ t: 'pcm', id: s.id, L, R }, [L.buffer, R.buffer]); },
     end() { worker().postMessage({ t: 'end', id: s.id }); }, cancel: () => api('/songs/' + s.id, { method: 'DELETE' }) };
 }
-export const save = (s) => put('songs', s.id, structuredClone(s));
+// ---------- 고음질 ----------
+// 큰 모델은 따로 띄운 워커에서 돌리고 끝나면 통째로 닫아 그래픽 메모리를 비운다. 한 번에 한 곡씩 처리한다.
+let can; export const canHq = () => (can ??= job({ t: 'canHq' }).catch(() => false));
+let line = Promise.resolve();
+export function upgrade(id) {
+  if (up.has(id)) return;
+  const u = { upgrading: true, stage: '고음질 분리 대기 중', progress: 0, upgrade_error: null }; up.set(id, u);
+  line = line.then(async () => {
+    let l; try {
+      while (busy()) await new Promise((f) => setTimeout(f, 500));
+      if (!up.has(id)) return;
+      if (w && !wait.size) { w.terminate(); w = null; }               // 놀고 있는 빠른 분리 모델을 내린다
+      l = await navigator.wakeLock?.request('screen').catch(() => null);
+      const s = await get('songs', id) || nope(), old = s.rev;
+      const t = await new Promise((ok, no) => {
+        hw = new Worker(new URL('worker.js', import.meta.url), { type: 'module' }); u.stop = () => no(new Error('stopped'));
+        hw.onmessage = ({ data: m }) => { if (m.t === 'prog') Object.assign(u, { stage: m.stage, progress: m.progress }); else if (m.t === 'ok') ok(m.r); else no(new Error(m.error)); };
+        hw.onerror = () => no(new Error('고음질 분리 중 오류가 났습니다. 화면을 새로 고쳐 주세요.'));
+        hw.postMessage({ t: 'hq', job: 0, song: s });
+      });
+      if (live.has(id)) live.set(id, t);
+      up.delete(id); setTimeout(() => { wipe('seg', `${id}/${old}`); wipe('score', `${id}/${old}`); }, 10000);   // 듣던 소리가 새 소리로 바뀔 시간을 둔다
+    } catch (e) { wipe('seg', `${id}/hq`).catch(() => {}); if (e.message === 'stopped') up.delete(id); else up.set(id, { upgrading: false, upgrade_error: e.message }); }
+    finally { hw?.terminate(); hw = null; l?.release(); }
+  });
+}
+export const save = ({ upgrading, upgrade_error, stage, progress, stop, ...s }) => put('songs', s.id, structuredClone({ ...s, upgrading: false, stage: '', progress: 1 }));
 export const warm = (always) => job({ t: 'warm', always }).catch(() => {});
 async function render(s, e) {
   const a = Math.floor(e.a * SR), b = e.b ? Math.min(s.n, Math.floor(e.b * SR)) : s.n, n = b - a, o = [new Float32Array(n), new Float32Array(n)];
@@ -61,12 +87,13 @@ export async function segment(s, stem, i) {
 const raw = (blob, name) => ({ blob: async () => blob, headers: new Headers({ 'content-disposition': "attachment; filename*=utf-8''" + encodeURIComponent(name) }) });
 export async function api(path, opt = {}) {
   const [, , id, what, x] = path.split('/'), M = opt.method || 'GET';
-  if (!id) return [...live.values(), ...(await all('songs')).filter((s) => !live.has(s.id))].sort((a, b) => b.created - a.created).map((s) => ({ ...s }));
+  if (!id) return [...live.values(), ...(await all('songs')).filter((s) => !live.has(s.id))].sort((a, b) => b.created - a.created).map((s) => ({ ...s, ...up.get(s.id), stop: undefined }));
   if (what === 'practice') { if (M === 'PUT') { if (live.has(id) || await get('songs', id)) await put('practice', id, structuredClone(opt.json)); return {}; } return await get('practice', id) || {}; }
-  if (M === 'DELETE') { if (live.get(id)?.status === 'working') worker().postMessage({ t: 'stop', id }); live.delete(id); await removeSong(id); return {}; }
+  if (M === 'DELETE') { if (live.get(id)?.status === 'working') worker().postMessage({ t: 'stop', id }); up.get(id)?.stop?.(); up.delete(id); live.delete(id); await removeSong(id); return {}; }
   const s = await find(id);
   if (what === 'score') return { notes: await job({ t: 'score', song: { ...s }, stem: x }) };
   if (what === 'midi') return raw(new Blob([midiFile((await job({ t: 'score', song: { ...s }, stem: x })), x, s.bpm)], { type: 'audio/midi' }), `${s.title}-${x}.mid`);
   if (what === 'export') return raw(await render(s, opt.json), `${s.title} (${opt.json.name}).wav`);
-  return { ...s };
+  if (what === 'upgrade') { if (up.get(id)?.upgrade_error) up.delete(id); upgrade(id); }
+  return { ...s, ...up.get(id), stop: undefined };
 }

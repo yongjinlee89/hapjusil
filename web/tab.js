@@ -19,20 +19,21 @@ export function keyInfo(key, semi = 0) {
 }
 export const chordName = (c, semi, flat) => c.root == null ? 'N.C.' : (flat ? FLAT : SHARP)[mod(c.root + semi, 12)] + c.q;
 
-// 한 화음을 칠 수 있는 운지 후보
+// 한 화음을 칠 수 있는 운지 후보. 비용이 낮을수록 치기 편하다.
 function shapes(ps, tun, capo, maxFret) {
   const out = [], used = new Array(tun.length).fill(false), pick = [];
   const go = (i) => {
     if (out.length > 400) return;
     if (i === ps.length) {
-      const fr = pick.map((x) => x.f).filter((f) => f > 0);
-      const lo = fr.length ? Math.min(...fr) : 0, span = fr.length ? Math.max(...fr) - lo : 0;
-      if (span > 5) return;
-      let cost = Math.max(0, span - 3) * 2.5 + lo * 0.12 + (lo > 12 ? (lo - 12) * 0.4 : 0);
-      if (new Set(fr).size > 4) cost += 6;
+      const fr = pick.map((x) => x.f).filter((f) => f > 0), lo = fr.length ? Math.min(...fr) : 0, hi = fr.length ? Math.max(...fr) : 0;
+      if (hi - lo > 5) return;
+      let cost = lo * 0.1 + Math.max(0, hi - 12) * 0.4;                          // 낮은 프렛이 편하다
+      if (lo <= 7) cost -= 0.25 * (pick.length - fr.length);                       // 개방현은 손이 쉰다
+      const low = fr.filter((f) => f === lo).length, fingers = fr.length - low + (low ? 1 : 0);
+      if (fingers > 4) cost += 6; if (low > 1) cost += 0.8;                        // 손가락 수, 바레
       const ss = pick.map((x) => x.s).sort((a, b) => a - b);
       if (ps.length > 1) cost += (ss[ss.length - 1] - ss[0] + 1 - ss.length) * 0.6;
-      out.push({ at: pick.map((x) => ({ ...x })), hand: lo, cost, open: !fr.length });
+      out.push({ at: pick.map((x) => ({ ...x })), lo, hi, cost, s: (ss[0] + ss[ss.length - 1]) / 2 });
       return;
     }
     for (let s = 0; s < tun.length; s++) {
@@ -44,10 +45,9 @@ function shapes(ps, tun, capo, maxFret) {
   go(0);
   return out.sort((a, b) => a.cost - b.cost).slice(0, 24);
 }
-
-// 손 이동이 가장 적은 운지를 곡 전체에서 고른다(비터비).
+// 손 위치(검지 프렛)마다 네 프렛을 짚을 수 있다고 보고, 위치를 덜 옮기고 줄을 덜 건너뛰는 운지를 곡 전체에서 고른다(비터비).
 export function finger(groups, tun, capo) {
-  const lo = Math.min(...tun) + capo, maxFret = 20 - capo, hi = Math.max(...tun) + capo + maxFret;
+  const lo = Math.min(...tun) + capo, maxFret = 20 - capo, hi = Math.max(...tun) + capo + maxFret, memo = new Map();
   const layers = [];
   for (const g of groups) {
     let ns = [...new Map(g.notes.map((n) => {
@@ -55,33 +55,38 @@ export function finger(groups, tun, capo) {
       return [p, { ...n, p }];
     })).values()].sort((a, b) => b.v - a.v).slice(0, tun.length);
     let c = [];
-    while (ns.length && !(c = shapes(ns.map((n) => n.p), tun, capo, maxFret)).length) ns.pop();
+    while (ns.length) { const k = ns.map((n) => n.p).join(); if (!memo.has(k)) memo.set(k, shapes(ns.map((n) => n.p), tun, capo, maxFret)); if ((c = memo.get(k)).length) break; ns.pop(); }
     layers.push({ ns, c, q: g.q });
   }
   let prev = null;
   for (const L of layers) {
     if (!L.c.length) continue;
+    const before = prev ? [...new Set(prev.st.map((p) => p.h))] : [1]; L.st = [];
     for (const c of L.c) {
-      c.total = c.cost; c.from = null; c.pos = c.open ? null : c.hand;
-      if (!prev) continue;
-      const gap = Math.min(1, 8 / Math.max(3, L.q - prev.q));
-      let best = Infinity;
-      for (const p of prev.c) {
-        const move = c.pos == null || p.pos == null ? 0 : Math.abs(c.pos - p.pos);
-        const t = p.total + (move > 0 ? 0.25 + move * 0.45 : 0) * (0.4 + gap);
-        if (t < best) { best = t; c.from = p; }
+      const hs = [];                              // [손 위치, 벌리는 부담]
+      if (!c.hi) before.forEach((h) => hs.push([h, 0]));
+      else { for (let h = Math.max(1, c.hi - 3); h <= c.lo; h++) hs.push([h, 0]); if (!hs.length || c.hi - c.lo === 3) hs.push([c.lo, 0]); for (const x of hs) x[1] = Math.max(0, c.hi - x[0] - 2) * (x[0] < 5 ? 0.35 : 0.2) + Math.max(0, c.hi - x[0] - 3) * 2.5; }
+      for (const [h, ext] of hs) {
+        const st = { c, h, total: c.cost + ext, from: null }; L.st.push(st);
+        if (!prev) continue;
+        const hurry = 0.4 + Math.min(1, 8 / Math.max(3, L.q - prev.q)); let best = Infinity;
+        for (const p of prev.st) {
+          const move = Math.abs(h - p.h), jump = Math.abs(c.s - p.c.s), x = c.at[0], y = p.c.at[0];
+          let t = p.total + (move ? 0.8 + move * 0.6 : 0) * hurry + Math.max(0, jump - 1) * 0.3 * hurry;
+          if (c.at.length === 1 && p.c.at.length === 1 && x.f && x.f === y.f && x.s !== y.s) t += 0.15 * hurry;   // 같은 손가락을 눕혀야 한다
+          if (t < best) { best = t; st.from = p; }
+        }
+        st.total += best;
       }
-      c.total += best;
-      if (c.pos == null) c.pos = c.from.pos;
     }
     prev = L;
   }
-  let cur = prev && prev.c.reduce((a, b) => (a.total < b.total ? a : b));
+  let cur = prev && prev.st.reduce((a, b) => (a.total < b.total ? a : b));
   for (let i = layers.length - 1; i >= 0; i--) {
     const L = layers[i];
     L.at = [];
     if (!L.c.length) continue;
-    L.at = cur.at.map((x, k) => ({ ...x, p: L.ns[k].p }));
+    L.at = cur.c.at.map((x, k) => ({ ...x, p: L.ns[k].p })); L.hand = cur.h;
     cur = cur.from;
   }
   return layers;
