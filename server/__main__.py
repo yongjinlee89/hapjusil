@@ -7,7 +7,7 @@ import sys
 import uvicorn
 
 from . import songs
-from .app import HTTP, HTTPS, PUBLIC, TUNNEL, app, lan_ip
+from .app import HTTP, HTTPS, app, lan_ip
 from .config import DATA
 
 
@@ -42,14 +42,12 @@ for f in (sys.stdout, sys.stderr):             # 한글 Windows 콘솔에서 이
 
 async def main():
     c, k = cert()
-    PUBLIC.unlink(missing_ok=True)             # 지난번에 창을 그냥 닫아 남은 주소
     songs.load_all()
     common = dict(log_level="warning", timeout_keep_alive=30)
     a = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=HTTP, **common))
     b = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=HTTPS, ssl_certfile=str(c), ssl_keyfile=str(k), **common))
-    t = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=TUNNEL, **common))
     print(f"PC:     http://localhost:{HTTP}\n휴대폰: PC 화면 오른쪽 위 '휴대폰 연결'의 QR 코드를 찍으세요 (https://{lan_ip()}:{HTTPS})", flush=True)
-    await asyncio.gather(a.serve(), b.serve(), t.serve())
+    await asyncio.gather(a.serve(), b.serve())
 
 
 asyncio.run(main())

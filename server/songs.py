@@ -87,8 +87,6 @@ def create(sid, title, quality, source):
             save(old)
             threading.Thread(target=guard, args=(upgrade, old), daemon=True).start()
         return old
-    if sum(x["status"] == "working" for x in songs.values()) >= 5:
-        raise UserError("처리 중인 곡이 많습니다. 끝난 뒤 다시 넣어 주세요.")
     folder(sid).mkdir(parents=True, exist_ok=True)
     s = {"id": sid, "title": title, "artist": "", "source": source, "quality": quality, "status": "working",
          "stage": "대기 중", "progress": 0, "created": time.time(), "rev": None, "upgrading": False, "error": None}
