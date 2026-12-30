@@ -15,6 +15,8 @@ class Lane {
     this.span = WIN + 2 * search;
     this.srcL = new Float32Array(this.span);
     this.srcR = new Float32Array(this.span);
+    this.mono = new Float32Array(this.span);
+    this.ref = new Float32Array(HOP);
     this.tailL = new Float32Array(HOP);
     this.tailR = new Float32Array(HOP);
     this.size = 16384;
@@ -49,15 +51,13 @@ class Lane {
   }
   // 이전 창의 꼬리와 파형이 가장 잘 이어지는 위치 찾기(4샘플 간격 탐색 후 정밀 탐색)
   align() {
-    const { srcL, srcR, tailL, tailR, search: S, half: HOP } = this;
+    const { srcL, srcR, tailL, tailR, search: S, half: HOP, mono, ref } = this;
+    for (let i = 0; i < this.span; i++) mono[i] = srcL[i] + srcR[i];
+    for (let i = 0; i < HOP; i++) ref[i] = tailL[i] + tailR[i];
     let best = -Infinity, at = S;
     const score = (o, step) => {
       let c = 0, n = 1e-6;
-      for (let i = 0; i < HOP; i += step) {
-        const x = srcL[o + i] + srcR[o + i];
-        c += x * (tailL[i] + tailR[i]);
-        n += x * x;
-      }
+      for (let i = 0; i < HOP; i += step) { const x = mono[o + i]; c += x * ref[i]; n += x * x; }
       return c / Math.sqrt(n);
     };
     for (let o = 0; o <= 2 * S; o += 4) {
@@ -99,7 +99,7 @@ class Engine extends AudioWorkletProcessor {
   }
   clear() {
     this.segs = new Map();     // segIndex -> [[L,R] | null(무음)]
-    this.names = []; this.gain = []; this.target = []; this.peak = [];
+    this.names = []; this.gain = []; this.target = [];
     this.len = 0; this.segLen = 1;
     this.pos = 0; this.playing = false; this.stalled = false;
     this.speed = 1; this.semi = 0;
@@ -116,7 +116,6 @@ class Engine extends AudioWorkletProcessor {
         this.names = m.names; this.len = m.len; this.segLen = m.segLen;
         this.gain = m.names.map(() => [0, 0]);
         this.target = m.names.map(() => [1, 1]);
-        this.peak = new Float32Array(m.names.length);
         this.buildLanes();
         break;
       case 'seg': this.segs.set(m.i, m.data); break;
@@ -193,13 +192,7 @@ class Engine extends AudioWorkletProcessor {
         const gl = this.gain[s][0], gr = this.gain[s][1];
         if (gl < 1e-5 && gr < 1e-5) continue;
         const a = d[0], b = d[1], m = Math.min(cnt, a.length - o);
-        let pk = this.peak[s];
-        for (let i = 0; i < m; i++) {
-          const x = a[o + i] * gl, y = b[o + i] * gr;
-          L[done + i] += x; R[done + i] += y;
-          if (x > pk) pk = x; else if (y > pk) pk = y;
-        }
-        this.peak[s] = pk;
+        for (let i = 0; i < m; i++) { L[done + i] += a[o + i] * gl; R[done + i] += b[o + i] * gr; }
       }
       done += cnt;
     }
@@ -217,8 +210,7 @@ class Engine extends AudioWorkletProcessor {
     if (c.i > 4410) this.click = null;
   }
   report() {
-    this.port.postMessage({ t: 'pos', pos: this.pos, playing: this.playing, stalled: this.stalled, count: this.countLeft > 0 ? this.countN : 0, peak: Array.from(this.peak) });
-    this.peak.fill(0);
+    this.port.postMessage({ t: 'pos', pos: this.pos, playing: this.playing, stalled: this.stalled, count: this.countLeft > 0 ? this.countN : 0 });
   }
   process(_, outs) {
     const L = outs[0][0], R = outs[0][1] || outs[0][0], n = L.length;

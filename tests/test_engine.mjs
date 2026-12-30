@@ -1,13 +1,12 @@
 // 재생 엔진(worklet)을 Node에서 돌려 속도·음정·반복·처리량을 확인: node tests/test_engine.mjs
 import fs from 'node:fs';
-import vm from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 let Cls; const msgs = [];
-vm.runInNewContext(fs.readFileSync(path.join(root, 'web/worklet.js'), 'utf8'), {
-  AudioWorkletProcessor: class { constructor() { this.port = { postMessage: (m) => msgs.push(m) }; } }, registerProcessor: (_, c) => { Cls = c; }, Math, Float32Array, Map, Array, console,
-});
+// vm 샌드박스는 Math 접근이 느려 처리량이 왜곡되므로 일반 함수로 실행한다.
+new Function('AudioWorkletProcessor', 'registerProcessor', fs.readFileSync(path.join(root, 'web/worklet.js'), 'utf8'))(
+  class { constructor() { this.port = { postMessage: (m) => msgs.push(m) }; } }, (_, c) => { Cls = c; });
 const SR = 44100, SEG = SR * 6, LEN = SR * 24, names = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'];
 function make(sig) {                       // sig[stem] = t초 → 값
   const e = new Cls(); e.on({ t: 'init', names, len: LEN, segLen: SEG });

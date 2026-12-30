@@ -8,7 +8,7 @@ export class Player extends EventTarget {
     this.ctx = null; this.song = null; this.pos = 0; this.playing = false; this.stalled = false;
     this.speed = 1; this.semi = 0; this.loop = null; this.click = { on: false, vol: 0.6 };
     this.have = new Map(); this.busy = new Set(); this.gains = STEMS.map(() => [1, 1]);
-    this.peak = STEMS.map(() => 0); this.stamp = 0; this.fails = 0;
+    this.stamp = 0; this.fails = 0;
   }
   // 브라우저 정책상 첫 터치 안에서 호출해야 소리가 난다.
   async wake() {
@@ -101,7 +101,7 @@ export class Player extends EventTarget {
   on(m) {
     if (m.t === 'pos') {
       this.pos = m.pos / SR; this.stamp = performance.now();
-      this.stalled = m.stalled; this.count = m.count; this.peak = m.peak;
+      this.stalled = m.stalled; this.count = m.count;
       this.fill();
     } else if (m.t === 'end') this.pause();
     else this.emit(m.t);
