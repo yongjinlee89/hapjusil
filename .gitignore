@@ -1,0 +1,5 @@
+.venv/
+models/
+data/
+.claude/
+__pycache__/
