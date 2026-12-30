@@ -42,7 +42,7 @@ export function beatMel(x) {                    // x: 22050Hz 모노 → [프레
   frames(x, 1024, 441, true, (t, p) => { for (let m = 0; m < 128; m++) { const [s, w] = bank[m]; let v = 0; for (let i = 0; i < w.length; i++) v += w[i] * Math.sqrt(p[s + i]); out[t * 128 + m] = Math.log1p(1000 * v / 32); } });
   return [n, out];
 }
-export async function findBeats(x, run) {       // run(mel 1500×128) → [beat, downbeat]
+export async function findBeats(x, run, raw) {       // run(mel 1500×128) → [beat, downbeat]
   const [n, mel] = beatMel(x), C = 1500, B = 6, beat = new Float32Array(n).fill(-1000), down = new Float32Array(n).fill(-1000), starts = [];
   for (let s = -B; s < n - B; s += C - 2 * B) starts.push(s);
   if (n > C - 2 * B) starts[starts.length - 1] = n - (C - B);
@@ -60,8 +60,9 @@ export async function findBeats(x, run) {       // run(mel 1500×128) → [beat,
     return r.map((i) => i / 50);
   };
   let b = pick(beat), d = pick(down);
+  if (raw && b.length >= 8) return { b, d };
   if (b.length < 8) { b = []; for (let t = 0; t < x.length / 22050; t += 0.5) b.push(t); d = b.filter((_, i) => i % 4 === 0); }
-  return fillBeats(b, d);
+  return raw ? { b, d: [] } : fillBeats(b, d);
 }
 export function fillBeats(b, d) {
   const dif = (a) => a.slice(1).map((v, i) => v - a[i]), med = median(dif(b)), out = [b[0]];
@@ -201,6 +202,17 @@ export function quantize(notes, b) {
   });
   return out.sort((a, c) => a.q - c.q || a.p - c.p);
 }
+// 음의 시작을 그 음 높이의 소리가 가장 크게 커지는 순간으로 옮긴다(모델의 시작점은 ±50ms까지 흔들린다).
+function attacks(y) {
+  const H = 128, K = 320, n = 1 + Math.floor(y.length / H), P = new Float32Array(n * K);
+  frames(y, 1024, H, false, (t, p) => { for (let k = 0; k < K; k++) P[t * K + k] = Math.log(p[k] + 1e-4); });
+  return (t, midi) => {
+    const f0 = 440 * 2 ** ((midi - 69) / 12) * 1024 / 22050, bins = new Set(); for (let h = 1; h <= 5; h++) { const k = Math.round(f0 * h); if (k > 0 && k < K) bins.add(k); }
+    const c = Math.round(t * 22050 / H); let best = 0, at = c;
+    for (let i = Math.max(4, c - 12); i <= Math.min(n - 5, c + 12); i++) { let v = 0; for (const k of bins) v += Math.max(0, P[(i + 4) * K + k] - P[(i - 4) * K + k]); v *= 1 - 0.03 * Math.abs(i - c); if (v > best) { best = v; at = i; } }
+    return best > 1.2 * bins.size ? at * H / 22050 : t;
+  };
+}
 const RANGE = { bass: [28, 67], guitar: [38, 88], vocals: [40, 84], piano: [21, 108], other: [28, 100] };
 export async function transcribe(stem, x, beats, run) {   // x: 44100Hz 모노
   if (stem === 'drums') return quantize(drumHits(x), beats);
@@ -211,7 +223,8 @@ export async function transcribe(stem, x, beats, run) {   // x: 44100Hz 모노
   let ev = stem === 'bass' || stem === 'vocals' ? mono(post, lo, hi) : poly(post, lo, hi, stem === 'piano' ? 10 : 6, 0.5, 0.3);
   const env = ev.map(([f]) => { const a = Math.floor(frameTime(f) * SR); let s = 0, c = 0; for (let i = a; i < Math.min(x.length, a + 4410); i++) { s += x[i] * x[i]; c++; } return Math.sqrt(s / (c || 1)); }), th = 0.05 * pct(env, 90);
   ev = ev.filter((_, i) => env[i] > th);
-  return quantize(ev.map(([f, e, p, a]) => [frameTime(f), frameTime(e), p, a]), beats);
+  const at = attacks(y);
+  return quantize(ev.map(([f, e, p, a]) => { const t = at(frameTime(f), p); return [t, Math.max(t + 0.05, frameTime(e)), p, a]; }), beats);
 }
 
 // ---------- 코드 ----------

@@ -131,7 +131,8 @@ function events(groups, total) {
     let e = Math.min(next, g.end);
     const u = trip.has(Math.floor(e / TICK)) ? 4 : 3;
     e = Math.min(next, Math.max(g.q + (g.q % 3 ? 4 : 3), Math.round(e / u) * u));
-    if (next - e < 6) e = next;
+    if (next - e <= 9) e = next;                 // 짧은 틈은 쉼표 대신 앞 음을 이어 읽기 쉽게
+    else if (u === 3) e = Math.min(next, Math.max(g.q + 3, Math.round(e / 6) * 6));
     if (g.q > p) ev.push({ a: p, b: g.q, i: -1 });
     ev.push({ a: g.q, b: e, i }); p = e;
   });

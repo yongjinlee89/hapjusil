@@ -1,5 +1,6 @@
 import { Player, STEMS } from './engine.js';
 import { TUNINGS, toTex, tickTime, timeTick, beatAt, chordName, chordShape, keyInfo } from './tab.js';
+import { regrid, toGrid } from './rhythm.js';
 import { PC } from './mode.js';
 import { Tuner, Metronome, TUNER, noteName, freq, pluck } from './tools.js';
 
@@ -90,7 +91,8 @@ function home() {
             : h('span', { class: 'small dim num' }, [mmss(s.duration), keyInfo(s.key).label, Math.round(s.bpm) + ' BPM', s.upgrading ? '고음질 처리 중' : null].filter(Boolean).join(' · '))),
       h('button', { class: 'plain small dim', onclick: () => ask(`"${s.title}"을(를) 삭제할까요?`, '분리한 소리와 저장한 구간이 모두 지워집니다.', '삭제', tryDo(async () => { await api('/songs/' + s.id, { method: 'DELETE' }); draw(); })) }, '삭제'))));
   };
-  draw(); every(1500, draw); local?.warm(false);
+  draw(); every(1500, draw);
+  const wid = setTimeout(() => local?.warm(false), 2500); leave.push(() => clearTimeout(wid));   // 저장한 곡을 바로 여는 데 방해되지 않게 잠깐 기다린다
 }
 function ask(title, body, yes, f) {
   dlg.replaceChildren(h('h2', {}, title), h('p', { class: 'dim', style: 'margin:8px 0 18px' }, body),
@@ -108,12 +110,18 @@ document.getElementById('connect').onclick = tryDo(async () => {
 });
 
 // ---------- 곡 화면 ----------
+// 예전 방식으로 저장된 곡은 열 때 마디를 새로 잡는다.
+async function straighten(s) {
+  if (s.status !== 'ready' || s.grid) return s;
+  const d = s.present.drums.length ? await api(`/songs/${s.id}/score/drums`).then((r) => r.notes, () => []) : [];
+  regrid(s, d); await local?.save(s).catch(() => {}); return s;
+}
 async function songPage(id) {
   const token = {}; songPage.cur = token; leave.push(() => { songPage.cur = null; });
   const s = await api('/songs/' + id);
   if (songPage.cur !== token) return;
   if (s.status !== 'ready') return waiting(s);
-  studio(s, await api(`/songs/${id}/practice`));
+  await straighten(s); const saved = await api(`/songs/${id}/practice`); if (songPage.cur === token) studio(s, saved);
 }
 function waiting(s) {
   const st = h('p', { class: 'dim' }), bar = h('i');
@@ -303,6 +311,7 @@ function studio(s, saved) {
     const l = tunList();
     tunSel.hidden = !l; if (l) tunSel.replaceChildren(...l.map(([n], i) => h('option', { value: i, selected: i === +(P.tuning[S.stem] || 0) }, n)));
   }
+  const easyB = h('button', { class: 'small', title: '16분음표 없이 8분음표 단위로 정리합니다', 'aria-pressed': !!P.easy, onclick: () => { P.easy = !P.easy; press(easyB, P.easy); keep(); drawScore(); } }, '쉬운 악보');
   const curTuning = () => { const l = tunList(); return l ? (l[+(P.tuning[S.stem] || 0)] || l[0])[1] : null; };
   const zoom = (d) => () => { S.zoom = P.zoom = Math.max(0.5, Math.min(1.8, +(S.zoom + d).toFixed(1))); keep(); if (tab) { tab.settings.display.scale = S.zoom; tab.updateSettings(); tab.render(); } };
   const folB = h('button', { class: 'small', 'aria-pressed': true, onclick: () => { follow = !follow; press(folB, follow); } }, '따라가기');
@@ -316,7 +325,7 @@ function studio(s, saved) {
     try {
       if (!cache.has(key)) cache.set(key, (await api(`/songs/${s.id}/score/${S.stem}`)).notes);
       if (job !== scoreJob) return;
-      const notes = cache.get(key);
+      const notes = toGrid(cache.get(key), s, S.stem, !!P.easy);
       if (!notes.length) { sheet.style.visibility = 'hidden'; msg.hidden = false; msg.textContent = `이 곡에서 ${LABEL[S.stem]} 음을 찾지 못했습니다.`; return; }
       const tuning = curTuning();
       const r = toTex(s, notes, { stem: S.stem, view: S.view, tuning, capo: tuning ? P.capo : 0, semi: P.semi, title: s.title, name: LABEL[S.stem] });
@@ -344,7 +353,7 @@ function studio(s, saved) {
     Object.assign(cur.style, { left: v.x - 3 + 'px', top: bar.y + 'px', width: Math.max(12, v.w + 6) + 'px', height: bar.h + 'px' }); cur.hidden = false;
     if (follow && player.playing) { const y = bar.y - 40; if (bar.y < paper.scrollTop || bar.y + bar.h > paper.scrollTop + paper.clientHeight) paper.scrollTo({ top: y, behavior: 'smooth' }); }
   }
-  const scorePanel = h('section', { class: 'panel', 'data-p': 'score' }, h('div', { class: 'row', style: 'margin-bottom:10px' }, stemSel, viewSel, tunSel, capoSel, h('button', { onclick: zoom(-0.1), 'aria-label': '악보 작게' }, '−'), h('button', { onclick: zoom(0.1), 'aria-label': '악보 크게' }, '+'), folB), paper,
+  const scorePanel = h('section', { class: 'panel', 'data-p': 'score' }, h('div', { class: 'row', style: 'margin-bottom:10px' }, stemSel, viewSel, tunSel, capoSel, h('button', { onclick: zoom(-0.1), 'aria-label': '악보 작게' }, '−'), h('button', { onclick: zoom(0.1), 'aria-label': '악보 크게' }, '+'), easyB, folB), paper,
     h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'small', onclick: () => tab ? tab.print() : 0 }, '인쇄 / PDF'),
       h('button', { class: 'small', onclick: tryDo(async () => { const r = await api(`/songs/${s.id}/midi/${S.stem}`, { raw: true }); download(await r.blob(), `${s.title}-${LABEL[S.stem]}.mid`); }) }, 'MIDI'),
       h('button', { class: 'small', onclick: () => { if (!tab?.score) return; download(new Blob([new alphaTab.exporter.Gp7Exporter().export(tab.score, tab.settings)]), `${s.title}-${LABEL[S.stem]}.gp`); } }, 'Guitar Pro'),
@@ -424,7 +433,7 @@ function studio(s, saved) {
     try {
       const x = await api(`/songs/${s.id}/state`); drawHq(x); if (x.upgrading) return;
       s.upgrading = false;
-      if (x.rev !== s.rev) { Object.assign(s, await api('/songs/' + s.id)); player.swap(s); readPeaks(); redraw.forEach((f) => f()); toast('고음질 분리가 끝나 소리를 바꿨습니다.'); info(); drawChords(); drawScore(); }
+      if (x.rev !== s.rev) { Object.assign(s, await straighten(await api('/songs/' + s.id))); player.swap(s); readPeaks(); redraw.forEach((f) => f()); toast('고음질 분리가 끝나 소리를 바꿨습니다.'); info(); drawChords(); drawScore(); }
       drawHq(s);
     } catch { /* 다음 주기에 재시도 */ }
   });

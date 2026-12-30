@@ -42,6 +42,7 @@ export function liveSound(title, seconds) {
   return { song: s, seconds: () => got / SR, push(L, R) { got += L.length; worker().postMessage({ t: 'pcm', id: s.id, L, R }, [L.buffer, R.buffer]); },
     end() { worker().postMessage({ t: 'end', id: s.id }); }, cancel: () => api('/songs/' + s.id, { method: 'DELETE' }) };
 }
+export const save = (s) => put('songs', s.id, structuredClone(s));
 export const warm = (always) => job({ t: 'warm', always }).catch(() => {});
 async function render(s, e) {
   const a = Math.floor(e.a * SR), b = e.b ? Math.min(s.n, Math.floor(e.b * SR)) : s.n, n = b - a, o = [new Float32Array(n), new Float32Array(n)];

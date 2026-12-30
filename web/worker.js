@@ -3,6 +3,7 @@ import * as ort from './vendor/ort/ort.webgpu.min.mjs';
 import * as D from './demucs.js';
 import { resample } from './dsp.js';
 import { findBeats, harmony, transcribe } from './music.js';
+import { makeGrid, tempo } from './rhythm.js';
 import { put, get } from './db.js';
 const SR = 44100, SEG = SR * 6, STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'], CACHE = 'models-1';
 ort.env.wasm.numThreads = 1; ort.env.logLevel = 'error';
@@ -29,6 +30,7 @@ const drop = async (name) => { const s = await cache[name]?.catch(() => null); d
 let iw; const inverse = (r) => new Promise((ok, no) => {
   iw ??= new Worker(new URL('istft.js', import.meta.url), { type: 'module' });
   iw.onmessage = (e) => ok(e.data); iw.onerror = () => { iw = null; no(new Error('istft')); };
+  if (r.drums) return iw.postMessage(r);
   const spec = r.spec.data, wave = r.wave.data; iw.postMessage({ spec, wave }, [...new Set([spec.buffer, wave.buffer])]);
 });
 const T = (d, s) => new ort.Tensor('float32', d, s);
@@ -58,7 +60,7 @@ async function separate(s, src, prog, mono) {
       const b = new Int16Array(2 * len), cv = (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
       for (let k = 0; k < len; k++) { b[k] = cv(l[k]); b[len + k] = cv(r[k]); }
       await put('seg', `${s.id}/${s.rev}/${STEMS[j]}_${i}`, b.buffer); s.present[STEMS[j]].push(i);
-      const m = j === 2 ? mono.bass : j > 2 ? mono.harm : null; if (m) for (let k = 0; k < len; k++) m[a + k] += (l[k] + r[k]) / 2;
+      const m = j === 1 ? mono.drums : j === 2 ? mono.bass : j > 2 ? mono.harm : null; if (m) for (let k = 0; k < len; k++) m[a + k] += (l[k] + r[k]) / 2;
     }
   };
   const prep = async (i) => {
@@ -106,22 +108,23 @@ async function process({ song: s, L, R }) {
   const say = (stage, progress) => postMessage({ t: 'prog', id: s.id, stage, progress }), t0 = performance.now(), src = lives.get(s.id) || new Source(L, R, true), cap = src.L.length;
   const g = await hasGpu(), name = g ? '악기 분리 중' : '악기 분리 중 (이 기기는 그래픽 가속을 쓸 수 없어 오래 걸립니다)';
   say('분리 모델 준비 중', 0.01); await model('demucs6.onnx', (p) => say('분리 모델 받는 중 (처음 한 번만)', 0.15 * p));
-  const mono = { bass: new Float32Array(cap), harm: new Float32Array(cap) }, t1 = performance.now(); say(name, 0.15);
+  const mono = { drums: new Float32Array(cap), bass: new Float32Array(cap), harm: new Float32Array(cap) }, t1 = performance.now(); say(name, 0.15);
   await separate(s, src, (p) => say(name, 0.15 + 0.6 * p), mono); await idle('demucs6.onnx');
   const n = src.have; ({ L, R } = src); Object.assign(s, { n, duration: n / SR });
   const t2 = performance.now(); say('박자 찾는 중', 0.76);
   const m = new Float32Array(n); for (let i = 0; i < n; i++) m[i] = (L[i] + R[i]) / 2;
   const bt = await model('beat.onnx');
-  Object.assign(s, await findBeats(resample(m, SR, 22050), async (x) => { const o = await bt.run({ mel: T(x, [1, 1500, 128]) }); return [o.beat.data, o.downbeat.data]; })); await idle('beat.onnx');
+  const hits = s.present.drums.length ? inverse({ drums: mono.drums.slice(0, n) }) : []; hits.catch?.(() => {});
+  const raw = await findBeats(resample(m, SR, 22050), async (x) => { const o = await bt.run({ mel: T(x, [1, 1500, 128]) }); return [o.beat.data, o.downbeat.data]; }, true); await idle('beat.onnx');
+  const tb = performance.now(); Object.assign(s, makeGrid(raw.b, raw.d, s.duration, await hits));
   say('코드 분석 중', 0.88);
   Object.assign(s, await harmony(resample(mono.harm.subarray(0, n), SR, 22050), resample(mono.bass.subarray(0, n), SR, 22050), s.beats, s.downs, await pitch()));
-  const gaps = s.beats.slice(1).map((v, i) => v - s.beats[i]).sort((a, b) => a - b);
-  Object.assign(s, { bpm: Math.round(600 / gaps[gaps.length >> 1]) / 10, status: 'ready', stage: '', progress: 1, timing: { model: t1 - t0, separate: t2 - t1, analyze: performance.now() - t2, gpu: g } });
+  Object.assign(s, { bpm: tempo(s.beats), status: 'ready', stage: '', progress: 1, timing: { model: t1 - t0, separate: t2 - t1, analyze: performance.now() - t2, beat: tb - t2, gpu: g } });
   if (stop.has(s.id)) throw new Error('stopped');
   await put('songs', s.id, s); return s;
 }
 async function score({ song: s, stem }) {
-  const key = `${s.id}/${s.rev}/${stem}`, old = await get('score', key); if (old) return old;
+  const key = `${s.id}/${s.rev}/${stem}/2`, old = await get('score', key); if (old) return old;
   const x = new Float32Array(s.n);
   for (const i of s.present[stem]) { const b = new Int16Array(await get('seg', `${s.id}/${s.rev}/${stem}_${i}`)), h = b.length / 2; for (let k = 0; k < h; k++) x[i * s.seg + k] = (b[k] + b[h + k]) / 65534; }
   const notes = await transcribe(stem, x, s.beats, stem === 'drums' ? null : await pitch());

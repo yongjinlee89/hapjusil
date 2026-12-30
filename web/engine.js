@@ -130,7 +130,7 @@ export class Player extends EventTarget {
     this.pos = Math.max(0, Math.min(t, this.song.duration - 0.05)); this.stamp = performance.now();
     this.send({ t: 'seek', pos: this.pos * SR }); this.fill(); this.emit('seek');
   }
-  setLoop(a, b) { this.loop = b - a > 0.2 ? [a, b] : null; this.sendLoop(); this.fill(); this.emit('loopset'); }
+  setLoop(a, b) { a = Math.max(0, a); this.loop = b - a > 0.2 ? [a, b] : null; this.sendLoop(); this.fill(); this.emit('loopset'); }
   sendLoop() { this.send(this.loop ? { t: 'loop', a: Math.round(this.loop[0] * SR), b: Math.round(this.loop[1] * SR) } : { t: 'unloop' }); }
   setRate(speed, semi) { this.speed = speed; this.semi = semi; this.send({ t: 'rate', speed, semi }); this.emit('rate'); }
   setGains(g) { this.gains = g; this.send({ t: 'gain', g }); }
