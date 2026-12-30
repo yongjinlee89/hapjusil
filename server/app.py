@@ -3,6 +3,7 @@ import os
 import secrets
 import socket
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -16,7 +17,9 @@ from starlette.concurrency import run_in_threadpool
 from . import audio, separate, songs, transcribe
 from .config import DATA, STEMS, WEB
 
-HTTP, HTTPS = 8000, 8443
+HTTP, HTTPS, TUNNEL = 8000, 8443, 8001             # TUNNEL: 인터넷 연결용, 항상 접속 코드 필요
+PUBLIC = DATA / "public.url"                           # scripts/web.py가 켜져 있는 동안만 존재
+_fails: list[float] = []
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 key_file = DATA / "access.key"
 if not key_file.exists():
@@ -46,7 +49,7 @@ async def protect(req: Request, nxt):
             return JSONResponse({"detail": "허용되지 않은 주소입니다."}, 403)
     elif req.url.path.startswith("/api/") and req.url.path != "/api/pair":
         if not secrets.compare_digest(req.cookies.get("k", "").encode(), KEY.encode()):
-            return JSONResponse({"detail": "PC 화면의 QR 코드로 다시 접속해 주세요."}, 401)
+            return JSONResponse({"detail": "접속 코드가 필요합니다."}, 401)
     r = await nxt(req)
     if not req.url.path.startswith(("/api/", "/vendor/")):
         r.headers["Cache-Control"] = "no-cache"
@@ -84,8 +87,13 @@ class Export(BaseModel):
 
 @app.post("/api/pair")
 def pair(p: Pair):
-    if not secrets.compare_digest(p.key.encode(), KEY.encode()):
-        raise HTTPException(401, "연결 키가 맞지 않습니다.")
+    now = time.time()
+    _fails[:] = [t for t in _fails if now - t < 60]
+    if len(_fails) >= 20:                                # 무작위 대입 방지
+        raise HTTPException(429, "잘못된 시도가 많습니다. 1분 뒤 다시 해 주세요.")
+    if not secrets.compare_digest(p.key.strip().encode(), KEY.encode()):
+        _fails.append(now)
+        raise HTTPException(401, "접속 코드가 맞지 않습니다.")
     r = JSONResponse({"ok": True})
     r.set_cookie("k", KEY, max_age=31536000, httponly=True, secure=True, samesite="strict")
     return r
@@ -94,8 +102,9 @@ def pair(p: Pair):
 @app.get("/api/connect")
 def connect():
     import segno
-    url = f"https://{lan_ip()}:{HTTPS}/#k={KEY}"
-    return {"url": f"https://{lan_ip()}:{HTTPS}", "qr": segno.make(url, error="m").svg_data_uri(scale=6, border=2),
+    base = PUBLIC.read_text().strip() if PUBLIC.exists() else f"https://{lan_ip()}:{HTTPS}/"
+    url = f"{base}#k={KEY}"
+    return {"url": base, "public": PUBLIC.exists(), "code": KEY, "qr": segno.make(url, error="m").svg_data_uri(scale=6, border=2),
             "device": separate.device_name()}
 
 
@@ -128,7 +137,10 @@ async def upload(file: UploadFile, quality: str = "hq"):
         Path(tmp.name).unlink()
         raise HTTPException(413, "300MB가 넘는 파일은 올릴 수 없습니다.")
     name = Path(file.filename or "내 파일").stem[:120]
-    return brief(await run_in_threadpool(songs.from_file, Path(tmp.name), name, quality))
+    try:
+        return brief(await run_in_threadpool(songs.from_file, Path(tmp.name), name, quality))
+    except songs.UserError as e:
+        raise HTTPException(429, str(e))
 
 
 @app.get("/api/songs/{sid}")

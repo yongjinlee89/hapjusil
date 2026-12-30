@@ -16,7 +16,7 @@ button:disabled { opacity: .45; cursor: default; }
 button.main, button[aria-pressed=true] { background: var(--lamp); border-color: var(--lamp); color: var(--on-lamp); font-weight: 600; }
 button.plain { background: none; border-color: transparent; }
 :focus-visible { outline: 2px solid var(--drums); outline-offset: 2px; }
-input[type=text], input[type=url], input[type=number], select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; min-height: 42px; padding: 0 10px; min-width: 0; max-width: 100%; }
+input[type=text], input[type=password], input[type=url], input[type=number], select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; min-height: 42px; padding: 0 10px; min-width: 0; max-width: 100%; }
 input[type=range] { accent-color: var(--c, var(--lamp)); width: 100%; min-width: 0; height: 32px; margin: 0; touch-action: pan-y; }
 input[type=checkbox] { accent-color: var(--lamp); width: 20px; height: 20px; margin: 0; }
 label.check { display: inline-flex; gap: 8px; align-items: center; min-height: 42px; }

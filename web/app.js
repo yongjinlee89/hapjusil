@@ -30,6 +30,7 @@ async function api(path, opt = {}) {
   if (opt.json !== undefined) opt = { ...opt, body: JSON.stringify(opt.json), headers: { 'Content-Type': 'application/json' } };
   let r;
   try { r = await fetch('/api' + path, opt); } catch { throw new Error('PC 서버에 연결할 수 없습니다. 서버가 켜져 있는지 확인해 주세요.'); }
+  if (r.status === 401 && path !== '/pair') { login(); throw new Error('접속 코드가 필요합니다.'); }
   if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(typeof j.detail === 'string' ? j.detail : '요청을 처리하지 못했습니다.'); }
   return opt.raw ? r : r.json();
 }
@@ -85,6 +86,14 @@ function home() {
   };
   draw(); every(1500, draw);
 }
+function login() {
+  if (dlg.open) return;
+  const code = h('input', { type: 'password', autocomplete: 'current-password', 'aria-label': '접속 코드', style: 'width:100%;margin:14px 0' });
+  code.className = 'field';
+  dlg.replaceChildren(h('h2', {}, '접속 코드를 넣어 주세요'), h('p', { class: 'small dim' }, 'PC 화면의 휴대폰 연결 창에 나옵니다.'),
+    h('form', { onsubmit: tryDo(async (e) => { e.preventDefault(); await api('/pair', { method: 'POST', json: { key: code.value.trim() } }); dlg.close(); route(); }) }, code, h('button', { class: 'main', type: 'submit' }, '들어가기')));
+  dlg.showModal();
+}
 function ask(title, body, yes, f) {
   dlg.replaceChildren(h('h2', {}, title), h('p', { class: 'dim', style: 'margin:8px 0 18px' }, body),
     h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: () => dlg.close() }, '취소'), h('button', { class: 'main', onclick: () => { dlg.close(); f(); } }, yes)));
@@ -92,10 +101,11 @@ function ask(title, body, yes, f) {
 }
 document.getElementById('connect').onclick = tryDo(async () => {
   const c = await api('/connect');
-  dlg.replaceChildren(h('h2', {}, '휴대폰으로 열기'), h('img', { src: c.qr, alt: '접속 QR 코드' }),
-    h('p', { class: 'small' }, '같은 와이파이에서 카메라로 찍으세요. 처음에는 "연결이 비공개가 아님" 경고가 나옵니다. 이 PC가 직접 만든 인증서라서 그렇고, 고급 또는 세부사항에서 계속을 누르면 됩니다.'),
-    h('p', { class: 'small dim', style: 'margin:8px 0' }, '열리지 않으면 PC의 Windows 방화벽에서 Python의 개인 네트워크 접근을 허용해 주세요. QR에는 접속 키가 들어 있으니 함께 쓸 사람에게만 보여 주세요.'),
-    h('p', { class: 'small dim' }, '분리 장치: ' + c.device), h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: () => dlg.close() }, '닫기')));
+  dlg.replaceChildren(...[h('h2', {}, '휴대폰으로 열기'), h('img', { src: c.qr, alt: '접속 QR 코드' }),
+    h('p', { class: 'small', style: 'overflow-wrap:anywhere' }, c.url), h('p', { class: 'small', style: 'overflow-wrap:anywhere;user-select:all' }, c.code), h('p', { class: 'small dim', style: 'margin-bottom:8px' }, '위는 주소, 아래는 접속 코드입니다.'),
+    c.public ? h('p', { class: 'small' }, '인터넷이 되는 어디서나 열 수 있습니다. 이 PC와 start-web.bat이 켜져 있어야 합니다.') : h('p', { class: 'small' }, '같은 와이파이에서 카메라로 찍으세요. 처음에는 "연결이 비공개가 아님" 경고가 나옵니다. 이 PC가 직접 만든 인증서라서 그렇고, 고급 또는 세부사항에서 계속을 누르면 됩니다.'),
+    !c.public && h('p', { class: 'small dim', style: 'margin:8px 0' }, '열리지 않으면 PC의 Windows 방화벽에서 Python의 개인 네트워크 접근을 허용해 주세요. QR에는 접속 키가 들어 있으니 함께 쓸 사람에게만 보여 주세요.'),
+    h('p', { class: 'small dim' }, '분리 장치: ' + c.device), h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: () => dlg.close() }, '닫기'))].filter(Boolean));
   dlg.showModal();
 });
 

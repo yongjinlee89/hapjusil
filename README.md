@@ -45,3 +45,7 @@ Windows PC에 [Python 3.11](https://www.python.org/downloads/)과 [Node.js 22 �
 - BS-RoFormer SW 모델은 라이선스 표기가 분명하지 않습니다. 서비스로 공개하려면 확인이 필요합니다.
 - 악보 표시에는 [alphaTab](https://github.com/CoderLine/alphaTab)(MPL-2.0)과 Bravura 글꼴(OFL)을 씁니다.
 - 채보는 자동 추정이라 틀린 음이 있을 수 있습니다.
+
+## 인터넷에서 열기 (저장소 주인용)
+
+`start-web.bat`은 이 PC를 Cloudflare 임시 터널로 인터넷에 연결하고, https://yongjinlee89.github.io/hapjusil/ 이 그 주소로 안내하게 합니다. 접속 코드를 아는 사람만 들어올 수 있고, PC와 창이 켜져 있는 동안만 열립니다. `tools/cloudflared.exe`와 GitHub CLI 로그인이 필요합니다.
