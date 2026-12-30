@@ -90,7 +90,7 @@ function home() {
             : h('span', { class: 'small dim num' }, [mmss(s.duration), keyInfo(s.key).label, Math.round(s.bpm) + ' BPM', s.upgrading ? '고음질 처리 중' : null].filter(Boolean).join(' · '))),
       h('button', { class: 'plain small dim', onclick: () => ask(`"${s.title}"을(를) 삭제할까요?`, '분리한 소리와 저장한 구간이 모두 지워집니다.', '삭제', tryDo(async () => { await api('/songs/' + s.id, { method: 'DELETE' }); draw(); })) }, '삭제'))));
   };
-  draw(); every(1500, draw);
+  draw(); every(1500, draw); local?.warm(false);
 }
 function ask(title, body, yes, f) {
   dlg.replaceChildren(h('h2', {}, title), h('p', { class: 'dim', style: 'margin:8px 0 18px' }, body),
@@ -196,7 +196,7 @@ function studio(s, saved) {
   const spV = h('span', { class: 'num' }), piV = h('span', { class: 'num' });
   const sp = h('input', { type: 'range', min: 25, max: 150, step: 1, 'aria-label': '속도', oninput: () => rate(+sp.value / 100, P.semi) });
   const pi = h('input', { type: 'range', min: -12, max: 12, step: 1, 'aria-label': '음정', oninput: () => rate(P.speed, +pi.value) });
-  const showRate = () => { sp.value = Math.round(P.speed * 100); pi.value = P.semi; spV.textContent = Math.round(P.speed * 100) + '%'; piV.textContent = (P.semi > 0 ? '+' : '') + P.semi + ' 반음'; spDock.textContent = spV.textContent; info(); };
+  const showRate = () => { sp.value = Math.round(P.speed * 100); pi.value = P.semi; spV.textContent = Math.round(P.speed * 100) + '%'; piV.textContent = (P.semi > 0 ? '+' : '') + P.semi + ' 반음'; spDock.textContent = spV.textContent; piDock.textContent = (P.semi > 0 ? '+' : '') + P.semi; info(); };
   let semiId;
   function rate(v, semi) {
     const ch = semi !== P.semi; P.speed = v; P.semi = semi; player.setRate(v, semi); showRate(); keep();
@@ -394,12 +394,16 @@ function studio(s, saved) {
   tabsM.append(...order.map(([k, t]) => h('button', { onclick: () => showTab(k) }, t)));
   tabsD.append(h('button', { onclick: () => side('score') }, '악보'), h('button', { onclick: () => side('chord') }, '코드'));
   const go = h('button', { class: 'main go', 'aria-label': '재생' }, icon('play')), tm = h('span', { class: 'time num' }), loopB = h('button', { 'aria-label': '구간 반복 끄기/켜기', title: '구간 반복 (L)' }, icon('loop')), spDock = h('button', { class: 'num small', title: '속도 원래대로/느리게', onclick: () => rate(P.speed === 1 ? (P.slow || 0.75) : (P.slow = P.speed, 1), P.semi) });
+  const piDock = h('button', { class: 'num small', title: '원래 음정으로', 'aria-label': '원래 음정으로', onclick: () => rate(P.speed, 0) });
+  const semi = (d) => () => rate(P.speed, Math.max(-12, Math.min(12, P.semi + d))), tempo = (d) => () => rate(Math.max(0.25, Math.min(1.5, +(P.speed + d).toFixed(2))), P.semi);
   let lastLoop = null;
   const toggle = tryDo(async () => { if (rec) { rec.stop(); player.pause(); } else if (player.playing) player.pause(); else await player.play(cnt.checked ? s.meter : 0); });
   const togLoop = () => { if (player.loop) setLoop(0, 0); else if (lastLoop) setLoop(...lastLoop); else { barLoop(4)(); } };
   const bar = (d) => () => { const k = beatAt(s, player.now()), i = s.downs.findLastIndex((x) => x <= k + 0.05); const j = d < 0 && k - (s.downs[i] ?? 0) > 1 ? i : i + d; player.seek(j < 0 ? 0 : (s.beats[s.downs[Math.min(j, s.downs.length - 1)]] ?? 0) + 0.001); };
   go.onclick = toggle; loopB.onclick = togLoop;
-  const dock = h('div', { class: 'dock' }, h('div', { class: 'in' }, tm, h('button', { 'aria-label': '이전 마디', onclick: bar(-1) }, icon('prev')), go, h('button', { 'aria-label': '다음 마디', onclick: bar(1) }, icon('next')), loopB, spDock));
+  const dock = h('div', { class: 'dock' }, h('div', { class: 'in' }, tm, h('button', { 'aria-label': '이전 마디', onclick: bar(-1) }, icon('prev')), go, h('button', { 'aria-label': '다음 마디', onclick: bar(1) }, icon('next')), loopB),
+    h('div', { class: 'in tune' }, h('span', { class: 'small dim' }, '음정'), h('button', { 'aria-label': '반음 내리기', title: '반음 내리기 ([)', onclick: semi(-1) }, '−'), piDock, h('button', { 'aria-label': '반음 올리기', title: '반음 올리기 (])', onclick: semi(1) }, '+'),
+      h('span', { class: 'small dim' }, '속도'), h('button', { 'aria-label': '느리게', title: '5% 느리게 (↓)', onclick: tempo(-0.05) }, '−'), spDock, h('button', { 'aria-label': '빠르게', title: '5% 빠르게 (↑)', onclick: tempo(0.05) }, '+')));
   view.replaceChildren(h('div', { class: 'song' },
     h('div', { class: 'head' }, h('div', {}, h('h1', { class: 'title' }, s.title), infoEl), hq), wv, tabsM,
     h('div', { class: 'cols' }, h('div', {}, mixPanel, pracPanel), h('div', {}, tabsD, scorePanel, chordPanel))), dock);
@@ -409,7 +413,7 @@ function studio(s, saved) {
   listen(player, 'problem', (e) => toast(e.detail));
   listen(window, 'keydown', (e) => {
     if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && e.target.type !== 'range' && e.target.type !== 'checkbox' || dlg.open || e.ctrlKey || e.metaKey) return;
-    const f = { ' ': toggle, l: togLoop, a: () => bA.click(), b: () => bB.click(), ArrowLeft: bar(-1), ArrowRight: bar(1), ArrowUp: () => rate(Math.min(1.5, P.speed + 0.05), P.semi), ArrowDown: () => rate(Math.max(0.25, P.speed - 0.05), P.semi) }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    const f = { ' ': toggle, l: togLoop, a: () => bA.click(), b: () => bB.click(), ArrowLeft: bar(-1), ArrowRight: bar(1), ArrowUp: tempo(0.05), ArrowDown: tempo(-0.05), '[': semi(-1), ']': semi(1) }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     if (f && !(e.target.type === 'range' && e.key.startsWith('Arrow'))) { e.preventDefault(); if (e.target.tagName === 'BUTTON') e.target.blur(); f(); }
   });
   let rz; listen(window, 'resize', () => { clearTimeout(rz); rz = setTimeout(() => redraw.forEach((f) => f()), 150); });
@@ -486,7 +490,7 @@ async function route() {
   document.querySelectorAll('.top nav a').forEach((a) => a.classList.toggle('here', a.hash === '#/' + page));
   try {
     if (page === 'song') { view.replaceChildren(h('p', { class: 'dim', style: 'padding:20vh 0;text-align:center' }, '곡을 여는 중입니다.')); await songPage(id); }
-    else if (page === 'yt' && local) await (await import('./yt.js')).ytPage({ id, h, view, toast, tryDo, store, mmss, every, listen, leave, press, addSound: local.addSound }); else if (page === 'tuner') tunerPage(); else if (page === 'metronome') metroPage(); else home();
+    else if (page === 'yt' && local) await (await import('./yt.js')).ytPage({ id, h, view, toast, tryDo, store, mmss, every, listen, leave, press, liveSound: local.liveSound, warm: local.warm }); else if (page === 'tuner') tunerPage(); else if (page === 'metronome') metroPage(); else home();
   } catch (e) { view.replaceChildren(h('div', { class: 'home' }, h('p', { class: 'err', style: 'margin-top:20vh' }, e.message), h('p', {}, h('a', { class: 'dim', href: '#/' }, '처음으로')))); }
 }
 const pair = location.hash.match(/^#k=([\w-]+)$/);

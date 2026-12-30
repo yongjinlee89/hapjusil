@@ -83,8 +83,10 @@ dialog img { width: 220px; background: #fff; border-radius: 8px; display: block;
 .grid button { display: flex; justify-content: flex-start; padding: 0 8px; gap: 2px; background: var(--bg); min-height: 46px; } .grid button span { flex: 1; text-align: left; overflow: visible; font-weight: 600; }
 .grid button.at { border-color: var(--lamp); background: var(--raise); color: var(--text); }
 .dock { position: fixed; left: 0; right: 0; bottom: 0; background: #1f1c19f5; border-top: 1px solid var(--line); padding: 8px max(12px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); z-index: 10; }
-.dock .in { max-width: 1468px; margin: auto; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.dock { display: flex; justify-content: center; gap: 8px 36px; flex-wrap: wrap; }
+.dock .in { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .dock button { min-width: 46px; min-height: 46px; padding: 0 10px; } .dock .go { width: 68px; min-height: 54px; }
+.dock .tune { gap: 6px; } .dock .tune button.num { min-width: 58px; background: none; } .dock .tune span + button { margin-left: 2px; } .dock .tune button + span { margin-left: 12px; }
 .dock svg, .go svg { width: 24px; height: 24px; fill: currentColor; display: block; margin: auto; }
 .dock .time { min-width: 92px; text-align: center; font-size: .9rem; }
 [hidden] { display: none !important; }
@@ -94,7 +96,7 @@ dialog img { width: 220px; background: #fff; border-radius: 8px; display: block;
   .cols [data-p].away { display: none !important; }
 }
 @media (max-width: 979px) { .desktop { display: none !important; } .cols [data-p]:not(.show) { display: none; } .panel + .panel { margin-top: 0; } .paper { max-height: calc(100dvh - 400px); } }
-@media (max-width: 520px) { .strings { gap: 5px; } .strings button { min-width: 48px; padding: 0 6px; } .dock .in { justify-content: space-between; gap: 6px; } main { padding-inline: 12px; } .add { grid-template-columns: 1fr; } .ch { grid-template-columns: 50px 40px 40px 1fr; } .ch .pan { display: none; } .dock .wide { display: none; } .top nav :is(a, button) { padding: 0 7px; font-size: .88rem; } .now .big { font-size: 2.1rem; } .now svg { height: 96px; } }
+@media (max-width: 520px) { .strings { gap: 5px; } .strings button { min-width: 48px; padding: 0 6px; } .dock .in { justify-content: space-between; gap: 6px; width: 100%; } .dock .tune { gap: 3px; } .dock .tune button { min-width: 42px; min-height: 42px; } .dock .tune button.num { min-width: 46px; padding: 0 2px; } .dock .tune button + span { margin-left: 4px; } .song { padding-bottom: 190px; } main { padding-inline: 12px; } .add { grid-template-columns: 1fr; } .ch { grid-template-columns: 50px 40px 40px 1fr; } .ch .pan { display: none; } .dock .wide { display: none; } .top nav :is(a, button) { padding: 0 7px; font-size: .88rem; } .now .big { font-size: 2.1rem; } .now svg { height: 96px; } }
 
 /* 도구 */
 .tool { max-width: 560px; margin: 16px auto; text-align: center; display: grid; gap: 18px; }

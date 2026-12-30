@@ -24,14 +24,25 @@ export async function addSound(blob, title, artist = '') {
   let a; try { a = await new OfflineAudioContext(2, 1, SR).decodeAudioData(await blob.arrayBuffer()); } catch { throw new Error('이 브라우저가 읽을 수 없는 파일입니다. MP3, WAV, M4A 파일을 넣어 주세요.'); }
   if (a.duration < 2) throw new Error('소리가 너무 짧습니다.');
   if (a.duration > MAX) throw new Error('웹에서는 10분까지 분리할 수 있습니다.');
-  const id = 'web-' + crypto.randomUUID().slice(0, 13), L = a.getChannelData(0).slice(), R = a.getChannelData(a.numberOfChannels > 1 ? 1 : 0).slice();
-  const s = { id, title, artist, status: 'working', stage: busy() ? '앞 곡이 끝나기를 기다리는 중' : '준비 중', progress: 0, created: Date.now() / 1000, rev: 'web', upgrading: false, duration: L.length / SR, n: L.length, seg: SEG, sr: SR };
+  const L = a.getChannelData(0).slice(), R = a.getChannelData(a.numberOfChannels > 1 ? 1 : 0).slice();
+  return begin({ title, artist, duration: L.length / SR, n: L.length }, { L, R }, [L.buffer, R.buffer]);
+}
+function begin(info, msg, tr) {
+  const id = 'web-' + crypto.randomUUID().slice(0, 13);
+  const s = { id, artist: '', status: 'working', stage: busy() ? '앞 곡이 끝나기를 기다리는 중' : '준비 중', progress: 0, created: Date.now() / 1000, rev: 'web', upgrading: false, seg: SEG, sr: SR, ...info };
   live.set(id, s); navigator.storage?.persist?.();
   navigator.wakeLock?.request('screen').then((l) => { lock?.release(); lock = l; }, () => {});
-  job({ t: 'process', song: { ...s }, L, R }, [L.buffer, R.buffer]).then((r) => live.has(id) && Object.assign(s, r), async (e) => { if (live.has(id)) Object.assign(s, { status: 'error', error: e.message, progress: 0 }); await wipe('seg', id).catch(() => {}); })
+  job({ t: 'process', song: { ...s }, ...msg }, tr).then((r) => live.has(id) && Object.assign(s, r), async (e) => { if (live.has(id)) Object.assign(s, { status: 'error', error: e.message, progress: 0 }); await wipe('seg', id).catch(() => {}); })
     .finally(() => { if (!busy()) { lock?.release(); lock = null; } });
   return s;
 }
+// 녹음하면서 바로 분리한다. 소리를 push로 넣고 end로 끝낸다.
+export function liveSound(title, seconds) {
+  const s = begin({ title, duration: seconds, n: 0 }, { live: Math.ceil(Math.min(MAX, seconds + 10) * SR) }); let got = 0;
+  return { song: s, seconds: () => got / SR, push(L, R) { got += L.length; worker().postMessage({ t: 'pcm', id: s.id, L, R }, [L.buffer, R.buffer]); },
+    end() { worker().postMessage({ t: 'end', id: s.id }); }, cancel: () => api('/songs/' + s.id, { method: 'DELETE' }) };
+}
+export const warm = (always) => job({ t: 'warm', always }).catch(() => {});
 async function render(s, e) {
   const a = Math.floor(e.a * SR), b = e.b ? Math.min(s.n, Math.floor(e.b * SR)) : s.n, n = b - a, o = [new Float32Array(n), new Float32Array(n)];
   for (const k of STEMS) { const g = e.gains[k]; if (!g || (!g[0] && !g[1])) continue;

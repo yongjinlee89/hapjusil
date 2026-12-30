@@ -10,9 +10,9 @@ let api; const load = () => (api ??= new Promise((ok, no) => {
   const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = () => { api = null; no(new Error('유튜브 플레이어를 불러오지 못했습니다.')); }; document.head.append(s);
 }));
 const BAD = { 2: '영상 주소가 잘못됐습니다.', 5: '이 영상은 재생할 수 없습니다.', 100: '없거나 비공개인 영상입니다.', 101: '올린 사람이 다른 사이트에서의 재생을 막은 영상입니다.', 150: '올린 사람이 다른 사이트에서의 재생을 막은 영상입니다.', 153: '이 브라우저 설정 때문에 유튜브 플레이어가 열리지 않습니다.' };
-export const canCapture = () => !!navigator.mediaDevices?.getDisplayMedia && !!window.MediaRecorder && !/Android|iPhone|iPad|Firefox/.test(navigator.userAgent) && !(/Safari/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent));
+export const canCapture = () => !!navigator.mediaDevices?.getDisplayMedia && !!window.AudioWorkletNode && !/Android|iPhone|iPad|Firefox/.test(navigator.userAgent) && !(/Safari/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent));
 
-export async function ytPage({ id, h, view, toast, tryDo, store, mmss, every, listen, leave, press, addSound }) {
+export async function ytPage({ id, h, view, toast, tryDo, store, mmss, every, listen, leave, press, liveSound, warm }) {
   const key = 'yt-' + id, P = { loops: [], ...store.get(key, {}) }, keep = () => store.set(key, P);
   const box = h('div'), title = h('h1', { class: 'title' }, '유튜브 영상'), lt = h('span', { class: 'num small dim' }), tm = h('span', { class: 'num' }, '0:00');
   let p, loop = null, a = null, rate = 1, rec = null, gone = false; leave.push(() => { gone = true; rec?.cancel(); p?.destroy?.(); });
@@ -26,21 +26,32 @@ export async function ytPage({ id, h, view, toast, tryDo, store, mmss, every, li
   const name = h('input', { type: 'text', class: 'grow', placeholder: '구간 이름 (예: 솔로)', maxLength: 30, 'aria-label': '구간 이름' });
   const toggle = () => { if (rec || !p?.getPlayerState) return; if (p.getPlayerState() === 1) p.pauseVideo(); else p.playVideo(); };
 
+  const st8 = h('span', { class: 'small dim num' });
   const cap = h('button', { class: 'main', onclick: tryDo(async () => {
     if (rec) return rec.finish();
     if (!dur()) throw new Error('영상이 준비되면 다시 눌러 주세요.');
-    if (dur() > 600) throw new Error('웹에서는 10분까지 분리할 수 있습니다.');
+    warm(true);
+    if (dur() > 590) throw new Error('웹에서는 10분까지 분리할 수 있습니다.');
     let st; try { st = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, preferCurrentTab: true, selfBrowserSurface: 'include' }); } catch (e) { if (e.name === 'NotAllowedError') throw new Error('탭 소리 공유를 허용해야 분리할 수 있습니다.'); throw new Error('이 브라우저에서는 탭 소리를 공유할 수 없습니다.'); }
     const end = () => st.getTracks().forEach((t) => t.stop());
     if (gone) return end();
+    const quit = (m) => { end(); throw new Error(m); };
     if (!st.getAudioTracks().length) { end(); throw new Error('소리가 공유되지 않았습니다. 공유 창에서 탭 오디오 공유를 켜 주세요.'); }
     setLoop(0, 0); setRate(1); p.pauseVideo(); p.seekTo(0, true); p.unMute(); p.setVolume(100);
-    const parts = [], r = new MediaRecorder(new MediaStream(st.getAudioTracks()), { audioBitsPerSecond: 256000 }); let use = true;
-    r.ondataavailable = (e) => parts.push(e.data);
-    r.onstop = tryDo(async () => { end(); rec = null; cap.textContent = '녹음해서 악기 분리'; if (gone || !use) return; p.pauseVideo(); toast('녹음한 소리를 여는 중입니다.'); const s = await addSound(new Blob(parts, { type: r.mimeType }), title.textContent); location.hash = '#/song/' + s.id; });
-    const fin = () => { if (r.state !== 'inactive') r.stop(); else { end(); rec = null; cap.textContent = '녹음해서 악기 분리'; } };
-    rec = { r, finish: fin, cancel: () => { use = false; fin(); }, begin: () => { if (r.state === 'inactive') r.start(); } };
-    st.getAudioTracks()[0].onended = fin; cap.textContent = '여기까지만 분리'; p.playVideo();
+    const cx = new AudioContext({ sampleRate: 44100 }); await cx.resume(); await cx.audioWorklet.addModule('tap.js').catch(() => quit('녹음을 시작하지 못했습니다.'));
+    const node = new AudioWorkletNode(cx, 'tap', { outputChannelCount: [2] }); cx.createMediaStreamSource(new MediaStream(st.getAudioTracks())).connect(node).connect(cx.destination);
+    if (gone) { cx.close(); return end(); }
+    const out = liveSound(title.textContent, dur()); let fin = false;
+    node.port.onmessage = (e) => out.push(...e.data);
+    const over = async (use) => {
+      if (fin) return; fin = true; node.port.postMessage(false); await new Promise((r) => setTimeout(r, 120));
+      end(); cx.close(); rec = null; cap.textContent = '녹음해서 악기 분리'; st8.textContent = '';
+      if (!use || out.seconds() < 2) { out.cancel(); if (use) toast('녹음된 소리가 너무 짧습니다.'); return; }
+      p.pauseVideo?.(); out.end(); if (!gone) location.hash = '#/song/' + out.song.id;
+    };
+    rec = { finish: () => over(true), cancel: () => over(false), hear: (on) => node.port.postMessage(on),
+      show: () => { st8.textContent = out.song.status === 'error' ? out.song.error : `녹음 ${mmss(out.seconds())} · ${out.song.stage}`; } };
+    st.getAudioTracks()[0].onended = () => over(true); cap.textContent = '여기까지만 분리'; p.playVideo();
   }) }, '녹음해서 악기 분리');
 
   view.replaceChildren(h('div', { class: 'home yt' }, title, h('div', { class: 'video' }, box), h('div', { class: 'row' }, tm, h('div', { class: 'grow' }, pos)),
@@ -49,14 +60,15 @@ export async function ytPage({ id, h, view, toast, tryDo, store, mmss, every, li
       h('div', { class: 'row', style: 'margin:8px 0' }, h('button', { onclick: () => { a = now(); if (loop && loop[1] > a) setLoop(a, loop[1]); else toast('시작점을 찍었습니다. 끝날 곳에서 B를 누르세요.'); } }, 'A 시작'), h('button', { onclick: () => { const b = now(), x = loop?.[0] ?? a ?? 0; if (b - x < 0.3) return toast('B는 A보다 뒤에 있어야 합니다.'); setLoop(x, b); p.seekTo(x, true); } }, 'B 끝'), off),
       h('div', { class: 'row' }, name, h('button', { onclick: () => { if (!loop) return toast('먼저 반복 구간을 정하세요.'); P.loops.push({ name: name.value.trim() || lt.textContent, a: loop[0], b: loop[1], rate }); name.value = ''; keep(); draw(); } }, '저장')), list),
     h('section', { class: 'panel' }, h('h2', {}, '악기 분리와 악보'),
-      canCapture() ? [h('p', { class: 'small', style: 'margin:6px 0 12px' }, '누르면 나오는 창에서 이 탭과 탭 오디오 공유를 허용하세요. 영상을 처음부터 끝까지 재생하며 녹음하므로 곡 길이만큼 걸립니다. 끝나면 바로 분리합니다.'), cap]
+      canCapture() ? [h('p', { class: 'small', style: 'margin:6px 0 12px' }, '누르면 나오는 창에서 이 탭과 탭 오디오 공유를 허용하세요. 영상을 한 번 재생하는 동안 함께 분리해서, 끝나면 거의 바로 연습할 수 있습니다. 속도와 음정(반음)은 그 뒤에 바꿀 수 있습니다.'), h('div', { class: 'row' }, cap, st8)]
         : h('p', { class: 'small', style: 'margin:6px 0 12px' }, '이 브라우저에서는 유튜브 소리를 분리할 수 없습니다. PC의 크롬이나 엣지에서 이 링크를 열거나, 갖고 있는 음악 파일을 넣어 주세요.'))));
+  if (canCapture()) warm(false);
   setRate(1); draw();
   const YT = await load(); if (gone) return;
   p = new YT.Player(box, { videoId: id, width: '100%', height: '100%', playerVars: { playsinline: 1, rel: 0 }, events: {
     onReady: () => { const t = p.getVideoData?.()?.title; if (t) title.textContent = t; p.setPlaybackRate(rate); },
-    onStateChange: (e) => { const t = p.getVideoData?.()?.title; if (t) title.textContent = t; if (rec && e.data === 1) rec.begin(); if (e.data === 0) { if (rec) rec.finish(); else if (loop) { p.seekTo(loop[0], true); p.playVideo(); } } },
+    onStateChange: (e) => { const t = p.getVideoData?.()?.title; if (t) title.textContent = t; if (rec) rec.hear(e.data === 1); if (e.data === 0) { if (rec) rec.finish(); else if (loop) { p.seekTo(loop[0], true); p.playVideo(); } } },
     onError: (e) => toast(BAD[e.data] || '이 영상은 재생할 수 없습니다.') } });
-  every(50, () => { const t = now(), d = dur(); if (loop && t >= loop[1]) p.seekTo(loop[0], true); tm.textContent = `${mmss(t)} / ${mmss(d)}`; if (d && document.activeElement !== pos) pos.value = t / d * 1000; });
+  every(50, () => { const t = now(), d = dur(); rec?.show(); if (loop && t >= loop[1]) p.seekTo(loop[0], true); tm.textContent = `${mmss(t)} / ${mmss(d)}`; if (d && document.activeElement !== pos) pos.value = t / d * 1000; });
   listen(window, 'keydown', (e) => { if (/INPUT|BUTTON/.test(e.target.tagName) && e.target.type !== 'range') return; if (e.key === ' ') { e.preventDefault(); toggle(); } });
 }

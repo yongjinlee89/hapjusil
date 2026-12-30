@@ -27,6 +27,16 @@ export function resample(x, from, to) {
   const r = to / from, cut = Math.min(1, r) * 0.95, H = Math.ceil(16 / cut), n = Math.floor(x.length * r), out = new Float32Array(n), R = 256;
   const tab = new Float32Array((H + 1) * R + 2);
   for (let i = 0; i < tab.length; i++) { const t = i / R; tab[i] = t >= H ? 0 : (t ? Math.sin(Math.PI * t * cut) / (Math.PI * t) : cut) * (0.5 + 0.5 * Math.cos(Math.PI * t / H)); }
+  if (r === 0.5) {                              // 절반으로 줄일 때는 계수가 고정이라 훨씬 빠르다
+    const w = Float32Array.from({ length: H + 1 }, (_, k) => tab[k * R]), L = x.length;
+    for (let i = 0; i < n; i++) {
+      const p = 2 * i; let s = x[p] * w[0];
+      if (p >= H && p + H < L) for (let k = 1; k <= H; k++) s += (x[p - k] + x[p + k]) * w[k];
+      else for (let k = 1; k <= H; k++) s += ((p >= k ? x[p - k] : 0) + (p + k < L ? x[p + k] : 0)) * w[k];
+      out[i] = s;
+    }
+    return out;
+  }
   for (let i = 0; i < n; i++) {
     const p = i / r, a = Math.max(0, Math.ceil(p - H)), b = Math.min(x.length - 1, Math.floor(p + H)); let s = 0;
     for (let k = a; k <= b; k++) s += x[k] * tab[(Math.abs(p - k) * R + 0.5) | 0];
