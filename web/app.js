@@ -1,10 +1,13 @@
 import { Player, STEMS } from './engine.js';
 import { TUNINGS, toTex, tickTime, timeTick, beatAt, chordName, chordShape, keyInfo } from './tab.js';
+import { PC } from './mode.js';
 import { Tuner, Metronome, TUNER, noteName, freq, pluck } from './tools.js';
 
 const LABEL = { vocals: '보컬', drums: '드럼', bass: '베이스', guitar: '기타', piano: '피아노', other: '그 외' };
 const view = document.getElementById('view'), dlg = document.getElementById('dlg'), toastEl = document.getElementById('toast');
 const player = new Player();
+const local = PC ? null : await import('./local.js');   // PC 서버가 없으면 브라우저가 직접 처리한다
+if (local) player.source = local.segment;
 let leave = [];                              // 화면을 떠날 때 정리할 것들
 
 // ---------- 작은 도우미 ----------
@@ -27,6 +30,7 @@ const pretty = (s) => s.replace('#', '♯').replace(/^([A-G])b/, '$1♭');
 let toastId;
 function toast(m) { toastEl.textContent = m; toastEl.classList.add('on'); clearTimeout(toastId); toastId = setTimeout(() => toastEl.classList.remove('on'), 4000); }
 async function api(path, opt = {}) {
+  if (local) return local.api(path, opt);
   if (opt.json !== undefined) opt = { ...opt, body: JSON.stringify(opt.json), headers: { 'Content-Type': 'application/json' } };
   let r;
   try { r = await fetch('/api' + path, opt); } catch { throw new Error('PC 서버에 연결할 수 없습니다. 서버가 켜져 있는지 확인해 주세요.'); }
@@ -54,22 +58,25 @@ function home() {
   const url = h('input', { type: 'url', placeholder: '유튜브 링크 붙여넣기', 'aria-label': '유튜브 링크', autocomplete: 'off' });
   const fast = h('input', { type: 'checkbox', checked: store.get('fast', false), onchange: () => store.set('fast', fast.checked) });
   const q = () => (fast.checked ? 'fast' : 'hq');
-  const go = h('button', { class: 'main', type: 'submit' }, '악기 분리');
+  const go = h('button', { class: 'main', type: 'submit' }, local ? '열기' : '악기 분리');
   const form = h('form', { class: 'add', onsubmit: tryDo(async (e) => {
     e.preventDefault();
     if (!url.value.trim()) return url.focus();
+    if (local) { const { videoId } = await import('./yt.js'), v = videoId(url.value); if (!v) throw new Error('유튜브 영상 주소가 아닙니다. youtube.com 또는 youtu.be 링크를 넣어 주세요.'); location.hash = '#/yt/' + v; return; }
     go.disabled = true;
     try { const s = await api('/songs', { method: 'POST', json: { url: url.value, quality: q() } }); location.hash = '#/song/' + s.id; } finally { go.disabled = false; }
   }) }, url, go);
   const file = h('input', { type: 'file', accept: 'audio/*,video/*', hidden: true, onchange: tryDo(async () => {
     const f = file.files[0]; if (!f) return;
+    if (local) { toast('파일을 여는 중입니다.'); location.hash = '#/song/' + (await local.addSound(f, f.name.replace(/\.[^.]+$/, ''))).id; return; }
     const b = new FormData(); b.append('file', f); toast('파일을 올리는 중입니다.');
     const s = await api('/upload?quality=' + q(), { method: 'POST', body: b }); location.hash = '#/song/' + s.id;
   }) });
-  const list = h('ul', { class: 'songs' }), empty = h('p', { class: 'dim', hidden: true }, '아직 곡이 없습니다. 연습할 곡의 링크를 넣어 보세요.');
+  const list = h('ul', { class: 'songs' }), empty = h('p', { class: 'dim', hidden: true }, '아직 곡이 없습니다. 연습할 곡을 넣어 보세요.');
   view.replaceChildren(h('div', { class: 'home' },
     h('h1', {}, '연습할 곡을 악기별로 나눠 드립니다'), form,
-    h('div', { class: 'row opts' }, h('label', { class: 'check small' }, fast, '빠른 분리만 (음질보다 속도)'), h('button', { class: 'plain small', type: 'button', onclick: () => file.click() }, '내 파일 올리기'), file),
+    local ? h('div', { class: 'row opts' }, h('button', { type: 'button', onclick: () => file.click() }, '음악 파일로 악기 분리'), h('span', { class: 'small dim grow' }, '파일은 서버로 보내지 않고 이 기기에서 처리합니다.'), file)
+      : h('div', { class: 'row opts' }, h('label', { class: 'check small' }, fast, '빠른 분리만 (음질보다 속도)'), h('button', { class: 'plain small', type: 'button', onclick: () => file.click() }, '내 파일 올리기'), file),
     h('h2', {}, '내 곡'), empty, list));
   let last = '';
   const draw = async () => {
@@ -90,6 +97,7 @@ function ask(title, body, yes, f) {
     h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { onclick: () => dlg.close() }, '취소'), h('button', { class: 'main', onclick: () => { dlg.close(); f(); } }, yes)));
   dlg.showModal();
 }
+document.getElementById('connect').hidden = !!local;
 document.getElementById('connect').onclick = tryDo(async () => {
   const c = await api('/connect');
   dlg.replaceChildren(h('h2', {}, '휴대폰으로 열기'), h('img', { src: c.qr, alt: '접속 QR 코드' }),
@@ -173,7 +181,7 @@ function studio(s, saved) {
   const quick = h('div', { class: 'row quick' }, mine,
     h('button', { onclick: preset(() => { P.mute[P.mine] = true; }) }, '빼고 연주'), h('button', { onclick: preset(() => { P.solo[P.mine] = true; }) }, '이것만 듣기'),
     h('button', { onclick: preset(() => { P.vol = {}; P.pan = {}; }) }, '원곡대로'));
-  const fmt = h('select', { 'aria-label': '파일 형식' }, h('option', { value: 'mp3' }, 'MP3'), h('option', { value: 'wav' }, 'WAV'));
+  const fmt = h('select', { 'aria-label': '파일 형식' }, !local && h('option', { value: 'mp3' }, 'MP3'), h('option', { value: 'wav' }, 'WAV'));
   const saveMix = h('button', { onclick: tryDo(async () => {
     saveMix.disabled = true; toast('현재 믹스를 파일로 만드는 중입니다.');
     try {
@@ -478,11 +486,11 @@ async function route() {
   document.querySelectorAll('.top nav a').forEach((a) => a.classList.toggle('here', a.hash === '#/' + page));
   try {
     if (page === 'song') { view.replaceChildren(h('p', { class: 'dim', style: 'padding:20vh 0;text-align:center' }, '곡을 여는 중입니다.')); await songPage(id); }
-    else if (page === 'tuner') tunerPage(); else if (page === 'metronome') metroPage(); else home();
+    else if (page === 'yt' && local) await (await import('./yt.js')).ytPage({ id, h, view, toast, tryDo, store, mmss, every, listen, leave, press, addSound: local.addSound }); else if (page === 'tuner') tunerPage(); else if (page === 'metronome') metroPage(); else home();
   } catch (e) { view.replaceChildren(h('div', { class: 'home' }, h('p', { class: 'err', style: 'margin-top:20vh' }, e.message), h('p', {}, h('a', { class: 'dim', href: '#/' }, '처음으로')))); }
 }
 const pair = location.hash.match(/^#k=([\w-]+)$/);
-if (pair) { history.replaceState(null, '', '/#/'); await api('/pair', { method: 'POST', json: { key: pair[1] } }).catch((e) => toast(e.message)); }
+if (pair && !local) { history.replaceState(null, '', '/#/'); await api('/pair', { method: 'POST', json: { key: pair[1] } }).catch((e) => toast(e.message)); }
 addEventListener('hashchange', route);
 window.__player = player;
 route();

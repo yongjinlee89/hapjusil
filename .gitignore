@@ -3,3 +3,5 @@ models/
 data/
 .claude/
 __pycache__/
+web/models/
+web/vendor/ort/

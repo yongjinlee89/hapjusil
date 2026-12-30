@@ -82,6 +82,7 @@ export class Player extends EventTarget {
     try {
       const data = await Promise.all(STEMS.map(async (n) => {
         if (!s.present[n].includes(i)) return null;
+        if (this.source) return this.source(s, n, i);
         const r = await fetch(`/api/songs/${s.id}/seg/${rev}/${n}_${i}.flac`, { signal: sig });
         if (!r.ok) throw new Error(r.status);
         const b = await this.ctx.decodeAudioData(await r.arrayBuffer());
@@ -92,7 +93,7 @@ export class Player extends EventTarget {
       this.send({ t: 'seg', i, data }, data.filter(Boolean).flatMap((d) => [d[0].buffer, d[1].buffer]));
     } catch (e) {
       if (sig.aborted) return;
-      if (++this.fails === 4) this.dispatchEvent(new CustomEvent('problem', { detail: '소리를 불러오지 못하고 있습니다. PC 서버와 연결을 확인해 주세요.' }));
+      if (++this.fails === 4) this.dispatchEvent(new CustomEvent('problem', { detail: '소리를 불러오지 못하고 있습니다. 화면을 새로 고쳐 주세요.' }));
       await new Promise((r) => setTimeout(r, Math.min(4000, 400 * this.fails)));
     } finally {
       if (!sig.aborted) { this.busy.delete(i); this.fill(); }

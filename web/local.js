@@ -1,0 +1,60 @@
+// 서버 없이 이 브라우저만으로 돌아가는 백엔드. PC 서버의 /api와 같은 모양으로 답한다.
+import { get, all, put, wipe, removeSong } from './db.js';
+import { midiFile } from './music.js';
+const SR = 44100, SEG = SR * 6, MAX = 600, STEMS = ['vocals', 'drums', 'bass', 'guitar', 'piano', 'other'];
+const live = new Map(), wait = new Map(); let w, no = 0, lock;
+const nope = () => { throw new Error('곡을 찾을 수 없습니다.'); };
+const find = async (id) => live.get(id) || await get('songs', id) || nope();
+function worker() {
+  if (w) return w;
+  w = new Worker(new URL('worker.js', import.meta.url), { type: 'module' });
+  w.onmessage = ({ data: m }) => {
+    if (m.t === 'prog') { const s = live.get(m.id); if (s) Object.assign(s, { stage: m.stage, progress: m.progress }); return; }
+    const p = wait.get(m.job); wait.delete(m.job); if (m.t === 'ok') p?.[0](m.r); else p?.[1](new Error(m.error));
+  };
+  w.onerror = () => { wait.forEach((p) => p[1](new Error('처리 중 오류가 났습니다. 화면을 새로 고쳐 주세요.'))); wait.clear(); w = null; };
+  return w;
+}
+const job = (m, tr = []) => new Promise((ok, bad) => { const j = ++no; wait.set(j, [ok, bad]); worker().postMessage({ ...m, job: j }, tr); });
+const busy = () => [...live.values()].some((s) => s.status === 'working');
+addEventListener('beforeunload', (e) => { if (busy()) e.preventDefault(); });
+
+export async function addSound(blob, title, artist = '') {
+  if (blob.size > 400 << 20) throw new Error('400MB가 넘는 파일은 열 수 없습니다.');
+  let a; try { a = await new OfflineAudioContext(2, 1, SR).decodeAudioData(await blob.arrayBuffer()); } catch { throw new Error('이 브라우저가 읽을 수 없는 파일입니다. MP3, WAV, M4A 파일을 넣어 주세요.'); }
+  if (a.duration < 2) throw new Error('소리가 너무 짧습니다.');
+  if (a.duration > MAX) throw new Error('웹에서는 10분까지 분리할 수 있습니다.');
+  const id = 'web-' + crypto.randomUUID().slice(0, 13), L = a.getChannelData(0).slice(), R = a.getChannelData(a.numberOfChannels > 1 ? 1 : 0).slice();
+  const s = { id, title, artist, status: 'working', stage: busy() ? '앞 곡이 끝나기를 기다리는 중' : '준비 중', progress: 0, created: Date.now() / 1000, rev: 'web', upgrading: false, duration: L.length / SR, n: L.length, seg: SEG, sr: SR };
+  live.set(id, s); navigator.storage?.persist?.();
+  navigator.wakeLock?.request('screen').then((l) => { lock?.release(); lock = l; }, () => {});
+  job({ t: 'process', song: { ...s }, L, R }, [L.buffer, R.buffer]).then((r) => live.has(id) && Object.assign(s, r), async (e) => { if (live.has(id)) Object.assign(s, { status: 'error', error: e.message, progress: 0 }); await wipe('seg', id).catch(() => {}); })
+    .finally(() => { if (!busy()) { lock?.release(); lock = null; } });
+  return s;
+}
+async function render(s, e) {
+  const a = Math.floor(e.a * SR), b = e.b ? Math.min(s.n, Math.floor(e.b * SR)) : s.n, n = b - a, o = [new Float32Array(n), new Float32Array(n)];
+  for (const k of STEMS) { const g = e.gains[k]; if (!g || (!g[0] && !g[1])) continue;
+    for (const i of s.present[k]) { if ((i + 1) * SEG <= a || i * SEG >= b) continue; const d = await segment(s, k, i); for (let c = 0; c < 2; c++) for (let q = Math.max(0, a - i * SEG); q < d[c].length && i * SEG + q < b; q++) o[c][i * SEG + q - a] += d[c][q] * g[c]; } }
+  let m = 0.98; for (const c of o) for (const v of c) m = Math.max(m, Math.abs(v));
+  const f = 0.98 / m, x = new DataView(new ArrayBuffer(44 + n * 4)), str = (p, t) => [...t].forEach((c, i) => x.setUint8(p + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); x.setUint32(4, 36 + n * 4, true); str(8, 'WAVEfmt '); x.setUint32(16, 16, true); x.setUint16(20, 1, true); x.setUint16(22, 2, true); x.setUint32(24, SR, true); x.setUint32(28, SR * 4, true); x.setUint16(32, 4, true); x.setUint16(34, 16, true); str(36, 'data'); x.setUint32(40, n * 4, true);
+  for (let i = 0; i < n; i++) { x.setInt16(44 + i * 4, o[0][i] * f * 32767, true); x.setInt16(46 + i * 4, o[1][i] * f * 32767, true); }
+  return new Blob([x], { type: 'audio/wav' });
+}
+export async function segment(s, stem, i) {
+  const b = await get('seg', `${s.id}/${s.rev}/${stem}_${i}`); if (!b) throw new Error('없는 조각');
+  const v = new Int16Array(b), h = v.length / 2; return [0, 1].map((c) => { const f = new Float32Array(h); for (let k = 0; k < h; k++) f[k] = v[c * h + k] / 32767; return f; });
+}
+const raw = (blob, name) => ({ blob: async () => blob, headers: new Headers({ 'content-disposition': "attachment; filename*=utf-8''" + encodeURIComponent(name) }) });
+export async function api(path, opt = {}) {
+  const [, , id, what, x] = path.split('/'), M = opt.method || 'GET';
+  if (!id) return [...live.values(), ...(await all('songs')).filter((s) => !live.has(s.id))].sort((a, b) => b.created - a.created).map((s) => ({ ...s }));
+  if (what === 'practice') { if (M === 'PUT') { if (live.has(id) || await get('songs', id)) await put('practice', id, structuredClone(opt.json)); return {}; } return await get('practice', id) || {}; }
+  if (M === 'DELETE') { if (live.get(id)?.status === 'working') worker().postMessage({ t: 'stop', id }); live.delete(id); await removeSong(id); return {}; }
+  const s = await find(id);
+  if (what === 'score') return { notes: await job({ t: 'score', song: { ...s }, stem: x }) };
+  if (what === 'midi') return raw(new Blob([midiFile((await job({ t: 'score', song: { ...s }, stem: x })), x, s.bpm)], { type: 'audio/midi' }), `${s.title}-${x}.mid`);
+  if (what === 'export') return raw(await render(s, opt.json), `${s.title} (${opt.json.name}).wav`);
+  return { ...s };
+}

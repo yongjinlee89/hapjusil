@@ -211,4 +211,9 @@ async def set_practice(sid: str, req: Request):
     return {"ok": True}
 
 
+@app.get("/mode.js")
+def mode():
+    return Response("export const PC = true;", media_type="text/javascript")
+
+
 app.mount("/", StaticFiles(directory=WEB, html=True))
