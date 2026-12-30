@@ -61,7 +61,7 @@ export function finger(groups, tun, capo) {
   let prev = null;
   for (const L of layers) {
     if (!L.c.length) continue;
-    const before = prev ? [...new Set(prev.st.map((p) => p.h))] : [1]; L.st = [];
+    const before = prev ? [...new Set(prev.st.map((p) => p.h))] : [1, 2, 3, 4, 5, 6, 7]; L.st = [];
     for (const c of L.c) {
       const hs = [];                              // [손 위치, 벌리는 부담]
       if (!c.hi) before.forEach((h) => hs.push([h, 0]));
@@ -74,6 +74,7 @@ export function finger(groups, tun, capo) {
           const move = Math.abs(h - p.h), jump = Math.abs(c.s - p.c.s), x = c.at[0], y = p.c.at[0];
           let t = p.total + (move ? 0.8 + move * 0.6 : 0) * hurry + Math.max(0, jump - 1) * 0.3 * hurry;
           if (c.at.length === 1 && p.c.at.length === 1 && x.f && x.f === y.f && x.s !== y.s) t += 0.15 * hurry;   // 같은 손가락을 눕혀야 한다
+          if (c.at.length === 1 && p.c.at.length === 1 && x.s !== y.s && x.f + tun[x.s] === y.f + tun[y.s]) t += 0.8;   // 이어지는 같은 음은 같은 자리에서
           if (t < best) { best = t; st.from = p; }
         }
         st.total += best;
@@ -90,6 +91,27 @@ export function finger(groups, tun, capo) {
     cur = cur.from;
   }
   return layers;
+}
+
+// ---------- 같은 음을 다른 줄로 ----------
+// 사용자가 고른 줄은 { '틱/음': 줄 번호 }로 저장한다. 음은 조옮김 전 높이라 음정을 바꿔도 남는다.
+const fits = (p, s, tun, capo) => { const f = p - (tun[s] ?? 1e3) - capo; return f >= 0 && f <= 24 - capo; };
+export function pinned(layers, tun, capo, semi, strings) {
+  if (strings) for (const L of layers) {
+    const t = L.at.map((a) => { const s = strings[`${L.q}/${a.p - semi}`]; return s != null && fits(a.p, s, tun, capo) ? s : a.s; });
+    if (new Set(t).size === t.length) L.at = L.at.map((a, i) => ({ ...a, s: t[i], f: a.p - tun[t[i]] - capo }));
+  }
+  return layers;
+}
+// dir 1: 굵은 줄로(프렛이 올라간다), -1: 가는 줄로. pick(q, 음)이 참인 음을 한 줄 옮긴다. 그 줄에서 낼 수 없거나 다른 음이 있으면 그대로 둔다.
+export function moveString(layers, tun, capo, semi, strings, dir, pick) {
+  const out = { ...strings }; let moved = 0, stuck = 0;
+  for (const L of layers) {
+    const want = L.at.map((a) => pick(L.q, a)), t = L.at.map((a, i) => (want[i] && fits(a.p, a.s + dir, tun, capo) ? a.s + dir : a.s));
+    for (let again = true; again;) { again = false; t.forEach((s, i) => { if (s !== L.at[i].s && t.some((x, j) => j !== i && x === s)) { t[i] = L.at[i].s; again = true; } }); }
+    L.at.forEach((a, i) => { if (!want[i]) return; if (t[i] === a.s) { stuck++; return; } moved++; out[`${L.q}/${a.p - semi}`] = t[i]; });
+  }
+  return { strings: out, moved, stuck };
 }
 
 function group(notes, semi) {
@@ -167,7 +189,7 @@ export function toTex(song, notes, opt) {
 
   const clean = (s) => s.replace(/["\\]/g, "'");
   let tex = `\\title "${clean(opt.title)}"\n\\tempo ${Math.round(song.bpm)}\n.\n\\track "${opt.name}"\n`;
-  const index = [];
+  const index = [], from = []; let frets = null;
   hands.forEach((groups, h) => {
     const bassy = stem === 'bass' || h === 1;
     if (drums) tex += '\\staff{score}\n\\instrument percussion\n';
@@ -175,7 +197,7 @@ export function toTex(song, notes, opt) {
       tex += `\\staff{${opt.view === 'tab' ? 'tabs' : opt.view === 'score' ? 'score' : 'score tabs'}}\n\\instrument ${stem === 'bass' ? 33 : 25}\n`;
       tex += `\\tuning (${opt.tuning.map((p) => pname(p, false)).join(' ')})\n` + (opt.capo ? `\\capo ${opt.capo}\n` : '');
     } else tex += `\\staff{score}\n\\tuning piano\n\\instrument ${stem === 'vocals' ? 52 : 0}\n`;
-    const fing = fret ? finger(groups, opt.tuning, opt.capo) : null;
+    const fing = fret ? pinned(finger(groups, opt.tuning, opt.capo), opt.tuning, opt.capo, opt.semi, opt.strings) : null; frets ??= fing;
     const { ev, trip } = events(groups, total);
     let k = 0;
     bars.forEach(([ba, bb], bi) => {
@@ -200,13 +222,13 @@ export function toTex(song, notes, opt) {
           const ch = !h && !drums && q % TICK === 0 && chords.get(q / TICK);
           if (ch) fx += ` ch "${ch}"`;
           line += `${body}.${d}${fx ? `{${fx.trim()}}` : ''} `;
-          if (!h) index.push(q);
+          if (!h) { index.push(q); from.push(x.i >= 0 ? x.a : -1); }
         }
       }
       tex += line + '|\n';
     });
   });
-  return { tex, index };
+  return { tex, index, from, frets };
 }
 
 // 틱 ↔ 초

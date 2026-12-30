@@ -25,5 +25,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
     git("config", "core.autocrlf", "false", cwd=d)
     git("add", "-A", cwd=d)
     git("commit", "-q", "-m", "웹 배포 " + git("rev-parse", "--short", "HEAD"), cwd=d)
-    git("push", "-q", "-f", git("remote", "get-url", "origin"), "gh-pages", cwd=d)
+    git("remote", "add", "origin", git("remote", "get-url", "origin"), cwd=d)
+    try:                                       # 이미 올라간 모델을 다시 보내지 않도록 원격에 있는 파일 목록만 받아 둔다
+        git("fetch", "-q", "--depth=1", "--filter=blob:none", "origin", "gh-pages", cwd=d)
+    except subprocess.CalledProcessError:
+        pass
+    git("push", "-q", "-f", "origin", "gh-pages", cwd=d)
 print("올렸습니다. 1~2분 뒤 반영됩니다.")

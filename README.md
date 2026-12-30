@@ -11,6 +11,7 @@
 - 음악 파일: 10분까지 6개 악기로 분리합니다. 처음 한 번 모델과 실행 파일 약 100MB를 받습니다.
 - 유튜브 링크: 공식 플레이어로 구간 반복과 속도 조절을 합니다. PC의 크롬·엣지에서는 탭 소리를 공유하면 영상을 재생하는 동안 함께 분리합니다.
 - 고음질: 곡 화면의 '고음질로 다시 분리'가 BS-RoFormer SW로 다시 나눕니다. 처음 한 번 352MB를 받고, GTX 1660 SUPER에서 3분 29초 곡에 약 3분 걸립니다. WebGPU와 shader-f16을 지원하는 PC에서만 버튼이 보입니다.
+- 타브: 음을 누르고 윗줄로/아랫줄로를 누르면 같은 음을 다른 줄로 옮깁니다. 곡마다 저장됩니다.
 - WebGPU가 되는 브라우저에서 빠릅니다. 안 되면 CPU로 돌며 곡 길이의 몇 배가 걸립니다.
 
 배포는 `python scripts/deploy.py`가 `web/`을 `gh-pages` 브랜치로 올립니다. 브라우저용 모델은 `scripts/export_demucs.py`, `scripts/export_beat.py`, `scripts/export_roformer.py`로 만듭니다.

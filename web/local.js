@@ -56,12 +56,20 @@ export function upgrade(id) {
       if (w && !wait.size) { w.terminate(); w = null; }               // 놀고 있는 빠른 분리 모델을 내린다
       l = await navigator.wakeLock?.request('screen').catch(() => null);
       const s = await get('songs', id) || nope(), old = s.rev;
-      const t = await new Promise((ok, no) => {
+      let mark = null, t = null;
+      const once = () => new Promise((ok, no) => {
         hw = new Worker(new URL('worker.js', import.meta.url), { type: 'module' }); u.stop = () => no(new Error('stopped'));
-        hw.onmessage = ({ data: m }) => { if (m.t === 'prog') Object.assign(u, { stage: m.stage, progress: m.progress }); else if (m.t === 'ok') ok(m.r); else no(new Error(m.error)); };
+        hw.onmessage = ({ data: m }) => { if (m.t === 'prog') Object.assign(u, { stage: m.stage, progress: m.progress }); else if (m.t === 'mark') mark = m.mark; else if (m.t === 'ok') ok(m.r); else no(new Error(m.error)); };
         hw.onerror = () => no(new Error('고음질 분리 중 오류가 났습니다. 화면을 새로 고쳐 주세요.'));
-        hw.postMessage({ t: 'hq', job: 0, song: s });
+        hw.postMessage({ t: 'hq', job: 0, song: s, mark });
       });
+      // 그래픽 메모리가 모자라면 장치가 멈추기도 한다. 새로 띄워 저장해 둔 곳부터 잇는다. 한 번도 나아가지 못하면 그만둔다.
+      for (let left = 2, last = 0; !t;) try { t = await once(); } catch (e) {
+        hw?.terminate(); hw = null; if ((last || left < 2) && /그래픽 장치로는/.test(e.message)) throw new Error('그래픽 장치가 멈춰 브라우저가 가속을 껐습니다. 브라우저를 완전히 껐다 켠 뒤 다시 눌러 주세요.');
+        if (!/이 기기에서 처리하지|오류가 났습니다/.test(e.message)) throw e;
+        if ((mark?.at || 0) > last) { last = mark.at; left = 2; } else if (!left--) throw new Error('그래픽 메모리가 부족해 고음질 분리를 마치지 못했습니다. 다른 탭이나 게임, 영상 프로그램을 닫고 다시 눌러 주세요.');
+        u.stage = '그래픽 장치가 멈춰 이어서 다시 하는 중'; await new Promise((f) => setTimeout(f, 3000)); if (!up.has(id)) throw new Error('stopped');
+      }
       if (live.has(id)) live.set(id, t);
       up.delete(id); setTimeout(() => { wipe('seg', `${id}/${old}`); wipe('score', `${id}/${old}`); }, 10000);   // 듣던 소리가 새 소리로 바뀔 시간을 둔다
     } catch (e) { wipe('seg', `${id}/hq`).catch(() => {}); if (e.message === 'stopped') up.delete(id); else up.set(id, { upgrading: false, upgrade_error: e.message }); }
